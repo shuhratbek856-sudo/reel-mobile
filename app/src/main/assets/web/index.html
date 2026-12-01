@@ -79,6 +79,9 @@
             <div class="q-grid" id="q-grid"></div>
             <p class="q-label">Audio <span class="q-optional">(ixtiyoriy)</span></p>
             <div class="q-grid" id="a-grid"></div>
+            <button class="vopt-toggle" id="vopt-toggle" type="button" aria-haspopup="dialog">
+              <span>Qo'shimcha</span><span class="vopt-badge" id="vopt-badge" hidden>0</span><i class="vopt-chev" aria-hidden="true"></i>
+            </button>
             <div class="video-actions">
               <button class="btn btn--secondary" id="video-back">Bekor</button>
               <button class="btn btn--primary" id="start" disabled>Boshlash<span class="arrow" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg></span></button>
@@ -187,6 +190,8 @@
             <div class="field">
               <div class="field-row"><span class="t">Saqlash joyi</span></div>
               <small id="storage-note">Fayl avval server (kompyuter) da saqlanadi; «Telefonga yuklab olish» uni to'g'ridan-to'g'ri telefon xotirasiga o'tkazadi.</small>
+              <div class="meter" id="disk-meter" hidden><i id="disk-fill" style="width:0"></i></div>
+              <div class="meter-cap" id="disk-cap" hidden></div>
               <div class="field-sep" id="server-sep" aria-hidden="true"></div>
               <div class="field-row" id="server-row"><span class="t">Server</span></div>
               <small id="server-info">—</small>
@@ -235,6 +240,41 @@
         <div class="picker-grabber" aria-hidden="true"></div>
         <p class="picker-title">Standart sifat</p>
         <div class="picker-list" id="preset-list" role="listbox"></div>
+      </div>
+
+      <!-- RENAME SHEET (v3.0) -->
+      <div class="picker-sheet" id="rename-sheet" hidden role="dialog" aria-modal="true" aria-label="Nomni o‘zgartirish">
+        <div class="picker-grabber" aria-hidden="true"></div>
+        <p class="picker-title">Nomni o‘zgartirish</p>
+        <form id="rename-form" autocomplete="off">
+          <input id="rename-input" type="text" inputmode="text" enterkeyhint="done" aria-label="Yangi nom" />
+          <div class="video-actions">
+            <button class="btn btn--secondary" id="rename-cancel" type="button">Bekor</button>
+            <button class="btn btn--primary" id="rename-save" type="submit">Saqlash</button>
+          </div>
+        </form>
+      </div>
+
+      <!-- DOWNLOAD OPTIONS SHEET (v3.0) -->
+      <div class="picker-sheet" id="vopt-sheet" hidden role="dialog" aria-modal="true" aria-label="Yuklash qo'shimchalari">
+        <div class="picker-grabber" aria-hidden="true"></div>
+        <p class="picker-title">Qo'shimcha</p>
+        <div class="vopt-panel">
+          <label class="vopt-row"><span>Subtitr</span><small>bor bo'lsa, faylga qo'shiladi</small><input type="checkbox" id="opt-subs"></label>
+          <label class="vopt-row"><span>Muqova</span><small>thumbnail fayl ichiga</small><input type="checkbox" id="opt-thumb"></label>
+          <label class="vopt-row"><span>SponsorBlock</span><small>reklama bo'lagini kesish</small><input type="checkbox" id="opt-sponsor"></label>
+          <label class="vopt-row"><span>H.264</span><small>eski telefonlar uchun</small><input type="checkbox" id="opt-h264"></label>
+          <div class="vopt-row vopt-select" id="opt-brate-row" hidden>
+            <span>Audio sifati</span>
+            <div class="brate-chips" id="brate-chips">
+              <button type="button" class="brate" data-br="128">128k</button>
+              <button type="button" class="brate" data-br="192">192k</button>
+              <button type="button" class="brate is-on" data-br="256">256k</button>
+              <button type="button" class="brate" data-br="320">320k</button>
+            </div>
+          </div>
+        </div>
+        <button class="btn btn--primary" id="vopt-done" type="button" style="margin-top:12px">Tayyor</button>
       </div>
 
       <!-- CAPTURE SHEET — mini share window + multi-link batch.

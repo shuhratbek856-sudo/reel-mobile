@@ -318,9 +318,12 @@ h1.h1--sm { font-size: 24px; }
      it was invisible (the "barely there" hover). A tint of the text colour
      reads against BOTH the white row and the grey hovered row, and it lives on
      the ::before box so the plate stays 34x34 instead of filling the button. */
-  .file-save:hover { color: var(--text); }
-  .file-save:hover::before { background: color-mix(in srgb, var(--text) 11%, transparent); }
-  .file-save:hover svg { transform: translateY(2px); }
+.file-save:hover { color: var(--text); }
+.file-save:hover::before { background: color-mix(in srgb, var(--text) 11%, transparent); }
+.file-save:hover svg { transform: translateY(2px); }
+.file-rename:hover { color: var(--text); }
+.file-rename:hover::before { background: color-mix(in srgb, var(--text) 11%, transparent); }
+.file-rename:active::before { background: color-mix(in srgb, var(--text) 17%, transparent); }
   .file-del:hover { color: var(--danger); }
   .file-del:hover::before { background: color-mix(in srgb, var(--danger) 15%, transparent); }
 }
@@ -456,7 +459,7 @@ h1.h1--sm { font-size: 24px; }
 .file-meta { min-width: 0; flex: 1; }
 .file-name { display: block; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-sub { display: block; margin-top: 2px; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.file-save, .file-del {
+.file-save, .file-del, .file-rename {
   position: relative;
   display: grid; place-items: center; width: 40px; height: 44px; flex: none;
   color: var(--text-muted);
@@ -465,15 +468,16 @@ h1.h1--sm { font-size: 24px; }
 /* The plate is a separate box, NOT the button's own background. Painting the
    40x44 tap target itself made the hover read as a tall slab ("hover uzun"),
    because the row is only 62px. The plate hugs the 17px glyph: 34x34. */
-.file-save::before, .file-del::before {
+.file-save::before, .file-del::before, .file-rename::before {
   content: ""; position: absolute; inset: 5px 3px; border-radius: 11px;
   background: transparent;
   transition: background var(--duration-fast) ease;
 }
-.file-save > svg, .file-del > svg { position: relative; }
+.file-save > svg, .file-del > svg, .file-rename > svg { position: relative; }
 .file-save > svg { transition: transform var(--duration-fast) var(--ease-out); }
-.file-save:active, .file-del:active { transform: scale(0.93); }
+.file-save:active, .file-del:active, .file-rename:active { transform: scale(0.93); }
 .file-save:active { color: var(--text); }
+.file-rename:active { color: var(--text); }
 .file-del:active { color: var(--danger); }
 .file-del:disabled { opacity: 0.4; }
 /* skeleton rows — the library never shows a blank panel while loading */
@@ -985,3 +989,56 @@ html[data-local="1"] #server-row,
 html[data-local="1"] #server-sep,
 html[data-local="1"] #server-info,
 html[data-local="1"] #server-edit { display: none; }
+
+/* ---------- v3.0 download options ---------- */
+.vopt-toggle {
+  width: 100%; display: flex; align-items: center; justify-content: space-between;
+  margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: var(--radius-md); background: var(--panel-soft);
+  color: var(--text); font-size: 13px; font-weight: 600; cursor: pointer;
+  transition: background var(--duration-base) var(--ease-out);
+}
+.vopt-toggle .vopt-chev {
+  width: 8px; height: 8px; border-right: 2px solid var(--text-muted);
+  border-bottom: 2px solid var(--text-muted); transform: rotate(45deg);
+  transition: transform var(--duration-base) var(--ease-out);
+}
+.vopt-toggle.is-open .vopt-chev { transform: rotate(-135deg); }
+.vopt-panel { margin-top: 8px; display: grid; gap: 2px; }
+.vopt-panel[hidden] { display: none; }
+.vopt-row {
+  display: grid; grid-template-columns: 1fr auto; align-items: center;
+  gap: 4px 12px; padding: 10px 12px; border-radius: var(--radius-md);
+  background: var(--surface); cursor: pointer;
+}
+.vopt-row > span { grid-column: 1; font-size: 14px; font-weight: 550; }
+.vopt-row > small { grid-column: 1; font-size: 11px; color: var(--text-muted); }
+.vopt-row input[type=checkbox] {
+  grid-column: 2; grid-row: 1 / span 2;
+  appearance: none; -webkit-appearance: none; width: 46px; height: 28px;
+  border-radius: var(--radius-full); background: var(--panel-soft);
+  border: 1px solid var(--line); position: relative; cursor: pointer;
+  transition: background var(--duration-base) var(--ease-out);
+}
+.vopt-row input[type=checkbox]::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 22px; height: 22px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.28);
+  transition: transform var(--duration-base) var(--ease-out);
+}
+.vopt-row input[type=checkbox]:checked { background: var(--accent); border-color: var(--accent); }
+.vopt-row input[type=checkbox]:checked::after { transform: translateX(18px); }
+.vopt-select { grid-template-columns: 1fr; }
+.vopt-select > span { margin-bottom: 2px; }
+.brate-chips { display: flex; gap: 8px; }
+.brate {
+  flex: 1; padding: 8px 0; border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--panel-soft); color: var(--text-muted); font-size: 13px; font-weight: 600;
+  cursor: pointer; transition: all var(--duration-fast) var(--ease-out);
+}
+.brate.is-on { background: var(--accent); color: var(--accent-fg, #fff); border-color: var(--accent); }
+
+/* storage meter (settings) */
+.meter { height: 6px; border-radius: var(--radius-full); background: var(--panel-soft); overflow: hidden; margin-top: 8px; }
+.meter > i { display: block; height: 100%; background: var(--accent); border-radius: var(--radius-full); transition: width var(--duration-slow) var(--ease-out); }
+.meter-cap { font-size: 11px; color: var(--text-muted); margin-top: 6px; }
+.dup-tag { font-size: 10px; color: var(--danger); font-weight: 600; margin-left: 6px; }

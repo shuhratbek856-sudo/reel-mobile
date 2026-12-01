@@ -380,6 +380,11 @@ function renderVideo() {
   const grid = $("q-grid"), agrid = $("a-grid");
   grid.textContent = "";
   agrid.textContent = "";
+  // fresh probe → clear last download's extra options so nothing leaks
+  ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264"].forEach((id) => { const el = $(id); if (el) el.checked = false; });
+  const bc = $("brate-chips");
+  if (bc) bc.querySelectorAll(".brate").forEach((x) => x.classList.toggle("is-on", x.dataset.br === "256"));
+  paintVoptBadge();
   const nameOf = (k) => {
     const o = vOpts.find((x) => x.key === k) || aOpts.find((x) => x.key === k);
     return o ? o.name.toUpperCase() : String(k).toUpperCase();
@@ -395,6 +400,9 @@ function renderVideo() {
     state.preset = active;
     $("start").firstChild.nodeValue = active ? "Boshlash · " + nameOf(active) : "Boshlash";
     $("start").disabled = !active;
+    // audio bitrate only makes sense for an audio target
+    const brateRow = $("opt-brate-row");
+    if (brateRow) brateRow.hidden = !audioPreset;
   };
   for (const o of vOpts) {
     const b = document.createElement("button");
@@ -430,6 +438,54 @@ function renderVideo() {
 }
 $("video-back").addEventListener("click", () => { state.probeTok += 1; show("home"); });
 
+/* ---------- v3.0 download options ---------- */
+function buildOpts() {
+  const o = {};
+  if ($("opt-subs") && $("opt-subs").checked) { o.sub_langs = ["en", "all"]; o.subs_auto = true; }
+  if ($("opt-thumb") && $("opt-thumb").checked) o.embed_thumb = true;
+  if ($("opt-sponsor") && $("opt-sponsor").checked) o.sponsorblock = ["sponsor", "intro", "outro"];
+  if ($("opt-h264") && $("opt-h264").checked) o.prefer_h264 = true;
+  const br = document.querySelector("#brate-chips .brate.is-on");
+  if (br && ["mp3", "m4a"].includes(state.preset)) o.audio_bitrate = br.dataset.br;
+  return o;
+}
+function paintVoptBadge() {
+  const n = ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264"].filter((id) => {
+    const el = $(id); return el && el.checked;
+  }).length;
+  const badge = $("vopt-badge");
+  if (!badge) return;
+  badge.hidden = n === 0;
+  badge.textContent = String(n);
+}
+function openVOptions() {
+  $("vopt-sheet").hidden = false;
+  $("sheet-scrim").hidden = false;
+}
+function closeVOptions() {
+  $("vopt-sheet").hidden = true;
+  $("sheet-scrim").hidden = true;
+  paintVoptBadge();
+}
+(function wireVOptions() {
+  const tog = $("vopt-toggle");
+  if (!tog) return;
+  tog.addEventListener("click", openVOptions);
+  const done = $("vopt-done");
+  if (done) done.addEventListener("click", closeVOptions);
+  ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264"].forEach((id) => {
+    const el = $(id);
+    if (el) el.addEventListener("change", paintVoptBadge);
+  });
+  const chips = $("brate-chips");
+  if (chips) chips.addEventListener("click", (e) => {
+    const b = e.target.closest(".brate");
+    if (!b) return;
+    chips.querySelectorAll(".brate").forEach((x) => x.classList.remove("is-on"));
+    b.classList.add("is-on");
+  });
+})();
+
 /* ---------- download ---------- */
 $("start").addEventListener("click", async () => {
   const p = state.probe;
@@ -437,7 +493,7 @@ $("start").addEventListener("click", async () => {
   $("start").blur(); // no lingering focus ring on the action button
   $("start").disabled = true; // one job per tap
   try {
-    const { jobId } = await api.post("/api/download", { url: p.url, preset: state.preset });
+    const { jobId } = await api.post("/api/download", { url: p.url, preset: state.preset, opts: buildOpts() });
     state.job = jobId;
     state.jobActive = true;
     state.pollFails = 0;
@@ -929,7 +985,7 @@ async function capStart() {
   let started = 0;
   for (const it of picked) {
     try {
-      const { jobId } = await api.post("/api/download", { url: it.url, preset: capTarget(it) });
+      const { jobId } = await api.post("/api/download", { url: it.url, preset: capTarget(it), opts: it.opts || {} });
       it.jobId = jobId;
       it.status = "queued";
       it.pct = null;
@@ -1101,8 +1157,9 @@ function paintFiles(list, files) {
           ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>'
           : '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg>'}</span>` +
         `<span class="file-meta"><span class="file-name">${esc(f.name)}</span>` +
-        `<span class="file-sub">${esc((f.extension || "").toUpperCase())} \u00b7 ${fmtBytes(f.size)}</span></span></button>` +
+        `<span class="file-sub">${esc((f.extension || "").toUpperCase())} \u00b7 ${fmtBytes(f.size)}${f.dup ? '<span class="dup-tag">takror</span>' : ""}</span></span></button>` +
         `<button class="file-save" type="button" aria-label="${isLocal() ? "Ochish" : "Telefonga saqlash"}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></button>` +
+        `<button class="file-rename" type="button" aria-label="Nomini o‘zgartirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button>` +
         `<button class="file-del" type="button" aria-label="O\u2018chirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.5 7V5.6A1.6 1.6 0 0 1 11.1 4h1.8A1.6 1.6 0 0 1 14.5 5.6V7"/><path d="M6.6 7l.8 11a1.9 1.9 0 0 0 1.9 1.7h6a1.9 1.9 0 0 0 1.9-1.7l.8-11"/><path d="M10.3 11v5.4M13.7 11v5.4"/></svg></button>`;
     const src = "/media/" + encodeURIComponent(f.name);
     row.querySelector(".file-main").addEventListener("click", () =>
@@ -1124,6 +1181,7 @@ function paintFiles(list, files) {
       setTimeout(() => a.remove(), 1000); // Firefox cancels if removed at once
       toast("\u2193 Telefonga saqlanmoqda\u2026");
     });
+    row.querySelector(".file-rename").addEventListener("click", () => openRename(f.name));
     row.querySelector(".file-del").addEventListener("click", () => {
       askConfirm({
         title: "O\u2018chirilsinmi?",
@@ -1658,6 +1716,8 @@ $("stage").addEventListener("touchstart", (e) => {
 
 $("sheet-scrim").addEventListener("click", () => {
   if (!$("confirm-sheet").hidden) closeConfirm();
+  else if (!$("rename-sheet").hidden) closeRename();
+  else if (!$("vopt-sheet").hidden) closeVOptions();
   else if (!$("preset-sheet").hidden) closePicker();
   else if (!$("cap-sheet").hidden) closeCap();
   else closePlayer();
@@ -1666,6 +1726,8 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (!$("pmenu").hidden) closeMenu();
   else if (!$("confirm-sheet").hidden) closeConfirm();
+  else if (!$("rename-sheet").hidden) closeRename();
+  else if (!$("vopt-sheet").hidden) closeVOptions();
   else if (!$("preset-sheet").hidden) closePicker();
   else if (!$("cap-sheet").hidden) closeCap();
   else if (!$("player").hidden && $("player").classList.contains("pseudo-full"))
@@ -1785,6 +1847,15 @@ async function renderSettings() {
       $("storage-note").textContent = "Fayl avval server (kompyuter) da saqlanadi; «Telefonga yuklab olish» uni to'g'ridan-to'g'ri telefon xotirasiga o'tkazadi.";
   }
   renderVersion();
+  // storage meter (v3.0) — free/total of the download volume
+  const dk = init.disk;
+  if (dk && dk.total > 0 && $("disk-meter")) {
+    const usedPct = Math.min(100, Math.round((dk.used / dk.total) * 100));
+    $("disk-meter").hidden = false;
+    $("disk-fill").style.width = usedPct + "%";
+    $("disk-cap").hidden = false;
+    $("disk-cap").textContent = `${fmtBytes(dk.free)} bo'sh · jami ${fmtBytes(dk.total)}`;
+  }
   if (!presetOptions.length) {
     presetOptions = init.presets
       .filter((p) => p.kind !== "audio")
@@ -1947,4 +2018,36 @@ document.addEventListener("visibilitychange", () => {
      pop up again on the next launch or after an update reload. */
   if (isShare || state.batch.length) openCap({ mini: isShare, url: isShare ? m[0] : "" });
 })();
+
+/* ---------- rename (v3.0) ---------- */
+let renameTarget = null;
+function openRename(name) {
+  renameTarget = name;
+  const input = $("rename-input");
+  const dot = name.lastIndexOf(".");
+  input.value = dot > 0 ? name.slice(0, dot) : name;
+  $("rename-sheet").hidden = false;
+  $("sheet-scrim").hidden = false;
+  setTimeout(() => input.focus(), 60);
+}
+function closeRename() {
+  $("rename-sheet").hidden = true;
+  $("sheet-scrim").hidden = true;
+  renameTarget = null;
+}
+$("rename-cancel").addEventListener("click", closeRename);
+$("rename-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!renameTarget) return;
+  const name = $("rename-input").value.trim();
+  if (!name) return;
+  try {
+    await api.post("/api/rename", { file: renameTarget, name });
+    closeRename();
+    toast("\u2713 Nom o\u2018zgartirildi");
+    loadLibrary();
+  } catch (ex) {
+    toast("\u2715 " + ex.message);
+  }
+});
 

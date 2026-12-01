@@ -28,6 +28,7 @@ import socket
 import sys
 import threading
 import time
+import urllib.request
 import uuid
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -154,10 +155,12 @@ def is_public_http_url(url: str) -> bool:
 
 
 class Job:
-    def __init__(self, job_id: str, url: str, preset: str) -> None:
+    def __init__(self, job_id: str, url: str, preset: str, opts: dict | None = None) -> None:
         self.id = job_id
         self.url = url
         self.preset = preset
+        # v3.0 media options: a validated whitelist translated into yt-dlp opts.
+        self.opts = opts or {}
         self.status = "queued"          # queued|downloading|processing|done|error|cancelled
         self.percent: float | None = None
         self.downloaded = 0
@@ -236,6 +239,106 @@ def _progress_hook(job: Job):
     return hook
 
 
+# ---- v3.0 media options ----------------------------------------------------
+# A narrow, validated whitelist. Anything not listed is ignored, so the browser
+# can never inject arbitrary yt-dlp options through the request body.
+SUB_LANGS_RE = re.compile(r"^[a-z]{2,3}(-[a-z0-9]{2,4})?$", re.IGNORECASE)
+SPONSOR_CATS = {"sponsor", "selfpromo", "interaction", "intro", "outro",
+                "preview", "music_offtrack", "filler"}
+
+
+def _clean_sub_langs(raw) -> list[str]:
+    out = []
+    for x in (raw or [])[:8]:
+        x = str(x).strip().lower()
+        if x == "all" or SUB_LANGS_RE.match(x):
+            out.append(x)
+    return out
+
+
+def sanitize_opts(body: dict) -> dict:
+    """Whitelist the download options coming from the UI. Unknown keys dropped."""
+    o = body.get("opts")
+    if not isinstance(o, dict):
+        return {}
+    out: dict = {}
+    fmt = str(o.get("format", "")).strip()
+    if fmt and re.fullmatch(r"[A-Za-z0-9_\-./+]{1,40}", fmt):
+        out["format"] = fmt
+    if o.get("prefer_h264"):
+        out["prefer_h264"] = True
+    if o.get("embed_thumb"):
+        out["embed_thumb"] = True
+    if isinstance(o.get("sub_langs"), list):
+        langs = _clean_sub_langs(o.get("sub_langs"))
+        if langs:
+            out["sub_langs"] = langs
+            out["subs_auto"] = bool(o.get("subs_auto", True))
+    if isinstance(o.get("sponsorblock"), list):
+        cats = {str(c).lower() for c in o["sponsorblock"]} & SPONSOR_CATS
+        if cats:
+            out["sponsorblock"] = sorted(cats)
+    if str(o.get("audio_bitrate", "")).strip() in {"128", "192", "256", "320"}:
+        out["audio_bitrate"] = str(o["audio_bitrate"]).strip()
+    if o.get("playlist"):
+        out["playlist"] = True
+    return out
+
+
+def ydl_opts_for(job: "Job") -> dict:
+    """Translate the validated job.opts into yt-dlp extra_opts.
+
+    Returns a dict merged into DownloadRequest.extra_opts (the videodl bridge
+    merges postprocessors by key, so we may safely add new ones here)."""
+    o = job.opts
+    extra: dict = {}
+    pps: list[dict] = []
+
+    # Explicit format id chosen from /api/formats (advanced quality control).
+    fmt = str(o.get("format", "")).strip()
+    if fmt and re.fullmatch(r"[A-Za-z0-9_\-./+]+", fmt):
+        extra["format"] = fmt
+
+    # Codec preference for the merged output (hardware decode fallback).
+    if o.get("prefer_h264") and job.preset not in AUDIO_PRESETS:
+        extra["format_sort"] = ["proto", "vcodec:h264", "res", "fps"]
+
+    # Subtitles: download + embed into the file (sidecar kept too).
+    langs = _clean_sub_langs(o.get("sub_langs"))
+    if langs:
+        extra["writesubtitles"] = True
+        extra["writeautomaticsub"] = bool(o.get("subs_auto", True))
+        extra["sub_langs"] = ",".join(langs)
+        extra["sub_format"] = "srt/best"
+        pps.append({"key": "FFmpegEmbedSubtitle", "already_have_subtitle": False})
+
+    # Cover art / poster frame embedded as thumbnail.
+    if o.get("embed_thumb"):
+        extra["writethumbnail"] = True
+        pps.append({"key": "EmbedThumbnail", "already_have_thumbnail": False})
+
+    # SponsorBlock: remove segments, then rewrite chapters.
+    cats = {str(c).lower() for c in (o.get("sponsorblock") or [])} & SPONSOR_CATS
+    if cats:
+        pps.append({"key": "SponsorBlock", "categories": sorted(cats)})
+        pps.append({"key": "ModifyChapters", "remove_sponsor_segments": sorted(cats)})
+
+    # Audio bitrate for audio presets (192k default, up to 320k).
+    if job.preset in AUDIO_PRESETS:
+        br = str(o.get("audio_bitrate", "")).strip()
+        if br in {"128", "192", "256", "320"}:
+            codec = "m4a" if job.preset == "m4a" else "mp3"
+            pps.append({"key": "FFmpegExtractAudio",
+                        "preferredcodec": codec, "preferredquality": br})
+
+    if pps:
+        extra["postprocessors"] = pps
+
+    # Resume interrupted downloads (yt-dlp continues .part by default).
+    extra["continuedl"] = True
+    return extra
+
+
 def _run_download(job: Job) -> None:
     partials = DOWNLOAD_DIR / ".partials" / job.id
     acquired = ACTIVE.acquire(timeout=6 * 3600)
@@ -257,8 +360,9 @@ def _run_download(job: Job) -> None:
         engine = DownloadEngine(settings, progress_callback=_progress_hook(job))
         request = DownloadRequest(
             url=job.url, preset=job.preset, dest=str(DOWNLOAD_DIR),
-            playlist=False,
-            extra_opts={**ffmpeg_opts(), "paths": {"temp": str(partials)}},
+            playlist=bool(job.opts.get("playlist")),
+            extra_opts={**ffmpeg_opts(), **ydl_opts_for(job),
+                        "paths": {"temp": str(partials)}},
         )
         job.status = "downloading"
         result = engine.download(request)
@@ -299,6 +403,26 @@ def _run_download(job: Job) -> None:
 PROBE_CACHE: dict[str, tuple[float, dict]] = {}
 
 
+def resolve_url_redirect(url: str) -> str:
+    """Follow shortener redirects (bit.ly, t.co, instagr.am...) to a public URL."""
+    try:
+        req = urllib.request.Request(url, method="HEAD", headers={
+            "User-Agent": "Mozilla/5.0", "Accept-Encoding": "identity"})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            final = r.geturl()
+        return final if is_public_http_url(final) else url
+    except Exception:  # noqa: BLE001
+        return url
+
+
+def disk_usage_bytes() -> dict:
+    try:
+        u = shutil.disk_usage(str(DOWNLOAD_DIR))
+        return {"free": u.free, "total": u.total, "used": u.used}
+    except OSError:
+        return {"free": 0, "total": 0, "used": 0}
+
+
 def probe_payload(url: str) -> dict:
     hit = PROBE_CACHE.get(url)
     if hit and time.time() - hit[0] < 300:
@@ -310,6 +434,7 @@ def probe_payload(url: str) -> dict:
         "duration": probe.duration, "resolution": probe.resolution,
         "heights": heights, "thumbnail": probe.thumbnail,
         "isPlaylist": bool(probe.is_playlist), "nEntries": probe.n_entries,
+        "resolvedUrl": resolve_url_redirect(url),
     }
     if len(PROBE_CACHE) > 64:
         PROBE_CACHE.clear()
@@ -343,6 +468,14 @@ def list_files(ext_set: set[str]) -> list[dict]:
         files.append({"name": entry.name, "extension": entry.suffix[1:].lower(),
                       "size": info.st_size, "modifiedAt": info.st_mtime})
     files.sort(key=lambda f: f["modifiedAt"], reverse=True)
+    # Flag same-size+ext files as likely duplicates (cheap, no hashing of
+    # whole files on the phone) so the UI can offer a cleanup.
+    seen: dict[tuple, int] = {}
+    for f in files:
+        key = (f["size"], f["extension"])
+        seen[key] = seen.get(key, 0) + 1
+    for f in files:
+        f["dup"] = seen[(f["size"], f["extension"])] > 1
     return files[:LIST_LIMIT]
 
 
@@ -554,7 +687,7 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         msg = f"Bu video allaqachon kutubxonada ({Path(dup).suffix.lstrip('.').upper()})"
                     return self._json({"error": msg, "duplicate": True, "file": dup}, 409)
-                job = Job(uuid.uuid4().hex[:12], url, preset)
+                job = Job(uuid.uuid4().hex[:12], url, preset, sanitize_opts(body))
                 with JOBS_LOCK:
                     _prune_jobs_locked()
                     JOBS[job.id] = job
@@ -579,6 +712,26 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": "Job topilmadi"}, 404)
                 job.cancel_event.set()
                 return self._json({"ok": True})
+            if path == "/api/rename":
+                src = resolve_media(str(body.get("file", "")))
+                if src is None:
+                    return self._json({"error": "Fayl topilmadi"}, 404)
+                raw = str(body.get("name", "")).strip()
+                # basename only, no separators/traversal; keep the original extension
+                base = raw.replace("/", "").replace("\\", "").replace("\x00", "")
+                base = re.sub(r'[<>:"|?*\x00-\x1f]', "", base).strip().strip(".")
+                base = base[:120] or src.stem
+                ext = src.suffix  # keep real extension, ignore user-typed one
+                if not base.lower().endswith(ext.lower()):
+                    base += ext
+                dest = DOWNLOAD_DIR / base
+                if dest.exists() and dest.name != src.name:
+                    dest = DOWNLOAD_DIR / (f"{src.stem[:80]}_{int(time.time())}{ext}")
+                try:
+                    src.replace(dest)
+                except OSError as exc:
+                    return self._json({"error": str(exc)[:200]}, 500)
+                return self._json({"ok": True, "name": dest.name})
             return self._json({"error": "not found"}, 404)
         except Exception as exc:  # noqa: BLE001
             return self._json({"error": str(exc)[:300]}, 500)
@@ -590,6 +743,7 @@ class Handler(BaseHTTPRequestHandler):
                              "height": p.height, "description": p.description}
                             for p in presets.list_presets()],
                 "downloadDir": str(DOWNLOAD_DIR),
+                "disk": disk_usage_bytes(),
                 # The UI asks us, not the other way round: on the PC build this is
                 # False, so address-editing and "download to phone" stay available.
                 "local": LOCAL_MODE,
