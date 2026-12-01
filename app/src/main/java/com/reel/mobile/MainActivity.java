@@ -1,0 +1,872 @@
+package com.reel.mobile;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.app.DownloadManager;
+import android.app.PictureInPictureParams;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.RectF;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.util.Rational;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.webkit.DownloadListener;
+import android.webkit.URLUtil;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.webkit.JavascriptInterface;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+/**
+ * Reel Mobile — fully on-device build.
+ *
+ * Unlike the thin LAN shell, this APK carries the whole product: the UI, the
+ * Python engine and ffmpeg. The same server.py that runs on the PC runs here in
+ * a thread, listening on 127.0.0.1, and the WebView loads that address. So the
+ * front-end, the API and every rule stay identical between the two builds — only
+ * the machine executing the download changes, and it is now the phone.
+ *
+ * Three Android facts shape the startup code below:
+ *
+ *   1. An app may not exec() a binary from its own data directory (W^X, enforced
+ *      since Android 10). Only nativeLibraryDir — where the system unpacks
+ *      jniLibs/ entries — is both on disk and executable. So ffmpeg ships as
+ *      jniLibs/<abi>/libreelffmpeg.so and is reached through a symlink.
+ *
+ *   2. yt-dlp looks for a file literally named "ffmpeg" inside ffmpeg_location,
+ *      so ffbin/ffmpeg -> nativeLibraryDir/libreelffmpeg.so is created once.
+ *
+ *   3. ffmpeg's DT_NEEDED entries are the Termux libraries, which must be
+ *      real files with their SONAME names (libavcodec.so.63, not .so.63.24.100)
+ *      and are found through LD_LIBRARY_PATH. They live in files/tmxlib because
+ *      only 2 files can be exec'd and the other 91 are just dependencies.
+ */
+public class MainActivity extends Activity {
+
+    private static final String PREFS = "reel";
+    private static final String KEY_THEME = "theme";
+    private static final String KEY_REPO = "repo";
+    /* Auto-update source when the user has not set one. The A-variant has no PC
+       server, so GitHub releases is its only channel; pointing it here means the
+       very first install already self-updates on every later build. */
+    private static final String DEFAULT_REPO = "shuhratbek856-sudo/reel-mobile";
+    private static final int PORT = 8787;
+    private static final String LOCAL = "127.0.0.1:" + PORT;
+    private static final Pattern URL_IN_TEXT = Pattern.compile("https?://[^\\s\"'<>()]+");
+    private static final Pattern REPO_SLUG = Pattern.compile("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+");
+
+    private WebView web;
+    private TextView bootText;
+    private FrameLayout bootPanel;
+    private String pendingShare = null;
+    private View fullscreenChild = null;
+    private WebChromeClient.CustomViewCallback fullscreenCallback = null;
+    private volatile boolean checkingUpdate = false;
+    private volatile boolean serverReady = false;
+    private volatile boolean bootFailed = false;
+    private String bootError = "";
+
+    /* PiP: the page reports the playing video's rect; we crop the system
+       PiP window to exactly that. */
+    private volatile boolean videoPlaying = false;
+    private volatile float vx = 0, vy = 0, vw = 0, vh = 0;
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+
+        FrameLayout root = new FrameLayout(this);
+        web = new WebView(this);
+        root.addView(web, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        /* The engine unpacks ~92 MB of libraries on first launch. Without a
+           screen of its own the app would just look like a blank page. */
+        bootPanel = new FrameLayout(this);
+        bootText = new TextView(this);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        blp.gravity = Gravity.CENTER;
+        bootText.setGravity(Gravity.CENTER);
+        bootText.setTextSize(14f);
+        bootText.setLineSpacing(0f, 1.35f);
+        bootPanel.addView(bootText, blp);
+        root.addView(bootPanel, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setCacheMode(WebSettings.LOAD_DEFAULT);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setTextZoom(100);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+
+        web.addJavascriptInterface(new Bridge(), "ReelBridge");
+        web.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(String url, String userAgent, String contentDisposition,
+                                        String mimeType, long contentLength) {
+                saveToPhone(url, userAgent, contentDisposition, mimeType, contentLength);
+            }
+        });
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return handleNavigation(request.getUrl().toString());
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (!request.isForMainFrame()) return;
+                /* The server is a thread inside this very process, so a failed
+                   load means the engine did not come up — say so, and offer a retry
+                   rather than Chrome's dead error page. */
+                showBootFailure();
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onShowCustomView(View view, WebChromeClient.CustomViewCallback cb) {
+                if (fullscreenChild != null) { cb.onCustomViewHidden(); return; }
+                ViewGroup vg = (ViewGroup) getWindow().getDecorView();
+                fullscreenChild = view;
+                fullscreenCallback = cb;
+                web.setVisibility(View.GONE);
+                vg.addView(view, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+
+            @Override
+            public void onHideCustomView() {
+                exitVideoFullscreen();
+            }
+        });
+
+        setContentView(root);
+        if (state != null) pendingShare = state.getString("share", null);
+        paintBars("dark".equals(prefs().getString(KEY_THEME, "light")));
+
+        startBoot();
+    }
+
+    // ---- boot --------------------------------------------------------------
+
+    private void setBoot(final String msg) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                bootText.setText(msg);
+                paintBars("dark".equals(prefs().getString(KEY_THEME, "light")));
+            }
+        });
+    }
+
+    private void startBoot() {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    boot();
+                } catch (Throwable t) {
+                    bootError = brief(t);
+                    bootFailed = true;
+                    setBoot("Ilova tezda yuklanmadi\n\n" + bootError);
+                }
+            }
+        }, "reel-boot").start();
+    }
+
+    private static String brief(Throwable t) {
+        String m = t.getClass().getSimpleName();
+        String d = t.getMessage();
+        return d == null || d.isEmpty() ? m : m + ": " + d;
+    }
+
+    private void boot() throws Exception {
+        File reel = new File(getFilesDir(), "reel");
+        File webDir = new File(reel, "web");
+        File tmxlib = new File(reel, "tmxlib");
+        File ffbin = new File(reel, "ffbin");
+        File dlDir = new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel");
+
+        /* 1. UI. Re-extracted whenever the APK version changes, so a shell
+              update also refreshes the bundled front-end. */
+        String ver = BuildConfig.VERSION_NAME;
+        File webStamp = new File(webDir, ".ver");
+        if (!slurp(webStamp).equals(ver)) {
+            setBoot("Interfeys ochilmoqda…");
+            deleteRecursive(webDir);
+            copyAssets("web", webDir);
+            write(webStamp, ver);
+        }
+
+        /* 2. Termux libraries. One-time unpack of the 91 dependencies ffmpeg
+              needs. Marker file keeps reinstall cost at zero. */
+        File tmxStamp = new File(tmxlib, ".done");
+        if (!tmxStamp.exists()) {
+            setBoot("Kutubxonalar ochilmoqda…\n\nBu bir marta, ~30 soniya");
+            deleteRecursive(tmxlib);
+            tmxlib.mkdirs();
+            unzipAsset("tmxlib.zip", tmxlib);
+            write(tmxStamp, "1");
+        }
+
+        /* 3. ffmpeg entry points. The binaries themselves must stay in
+              nativeLibraryDir (only there may we exec), ffbin holds the plain
+              names yt-dlp searches for. */
+        ffbin.mkdirs();
+        linkInto(ffbin, "ffmpeg", "libreelffmpeg.so");
+        linkInto(ffbin, "ffprobe", "libreelffprobe.so");
+
+        dlDir.mkdirs();
+
+        /* 4. The engine. */
+        setBoot("Dvigatel ishga tushmoqda…");
+        if (!Python.isStarted()) {
+            // Chaquopy 17 takes a Platform, not a config object; the lib/cache
+            // dirs it uses are the ones the plugin packed into this APK.
+            Python.start(new AndroidPlatform(getApplication()));
+        }
+        final String files = getFilesDir().getAbsolutePath();
+        final String nlib = getApplicationInfo().nativeLibraryDir;
+        final String webPath = webDir.getAbsolutePath();
+        final String dlPath = dlDir.getAbsolutePath();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    Python.getInstance()
+                          .getModule("mobile_entry")
+                          .callAttr("start", files, nlib, dlPath, webPath, PORT);
+                } catch (Throwable t) {
+                    bootError = brief(t);
+                    bootFailed = true;
+                    setBoot("Dvigatel yonmadi\n\n" + bootError);
+                }
+            }
+        }, "reel-server").start();
+
+        /* 5. Wait for /api/init, then load. The server binds before it blocks in
+              serve_forever, so a short retry loop is enough. */
+        setBoot("Tayyorlanmoqda…");
+        for (int i = 0; i < 120; i++) {
+            if (ping()) {
+                serverReady = true;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        bootPanel.setVisibility(View.GONE);
+                        if (pendingShare != null) {
+                            String u = pendingShare;
+                            pendingShare = null;
+                            web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(u));
+                        } else {
+                            web.loadUrl("http://" + LOCAL + "/");
+                        }
+                    }
+                });
+                return;
+            }
+            if (bootFailed) return;
+            Thread.sleep(500);
+        }
+        bootFailed = true;
+        setBoot("Dvigatel javob bermayapti.\n\n" +
+            (bootError.isEmpty() ? "Ilova xavfsiz rejimda qayta ochib ko‘ring." : bootError));
+    }
+
+    private boolean ping() {
+        try {
+            HttpURLConnection c = (HttpURLConnection)
+                new URL("http://" + LOCAL + "/api/init").openConnection();
+            c.setConnectTimeout(1500);
+            c.setReadTimeout(1500);
+            boolean ok = c.getResponseCode() == 200;
+            c.disconnect();
+            return ok;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private void showBootFailure() {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                bootPanel.setVisibility(View.VISIBLE);
+                bootText.setText("Ilova yonmadi\n\n" +
+                    (bootError.isEmpty() ? "Server javob bermayapti." : bootError) +
+                    "\n\nQayta urinish uchun bosing");
+                bootPanel.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        bootPanel.setClickable(false);
+                        bootFailed = false;
+                        bootError = "";
+                        setBoot("Qayta ishga tushmoqda…");
+                        startBoot();
+                    }
+                });
+            }
+        });
+    }
+
+    // ---- filesystem helpers ------------------------------------------------
+
+    private static String slurp(File f) {
+        try {
+            byte[] b = new byte[(int) f.length()];
+            InputStream in = new java.io.FileInputStream(f);
+            int n = in.read(b);
+            in.close();
+            return n > 0 ? new String(b, 0, n, "UTF-8") : "";
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static void write(File f, String text) {
+        try {
+            OutputStream o = new FileOutputStream(f);
+            o.write(text.getBytes("UTF-8"));
+            o.close();
+        } catch (Exception ignored) {
+            /* a stamp file that cannot be written only costs a re-extract */
+        }
+    }
+
+    private static void deleteRecursive(File f) {
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteRecursive(k);
+        }
+        f.delete();
+    }
+
+    private void copyAssets(String path, File out) throws Exception {
+        String[] kids = getAssets().list(path);
+        if (kids == null || kids.length == 0) return;
+        if (!out.exists() && !out.mkdirs()) throw new Exception("papka yaratilmadi: " + out);
+        for (String name : kids) {
+            String child = path.isEmpty() ? name : path + "/" + name;
+            String[] grand = getAssets().list(child);
+            if (grand != null && grand.length > 0) {
+                copyAssets(child, new File(out, name));
+            } else {
+                InputStream in = getAssets().open(child);
+                OutputStream os = new FileOutputStream(new File(out, name));
+                pump(in, os);
+                os.close();
+                in.close();
+            }
+        }
+    }
+
+    private void unzipAsset(String assetName, File dir) throws Exception {
+        InputStream raw = getAssets().open(assetName);
+        ZipInputStream zin = new ZipInputStream(raw);
+        ZipEntry e;
+        while ((e = zin.getNextEntry()) != null) {
+            if (e.isDirectory()) continue;
+            File target = new File(dir, e.getName());
+            /* zip-slip guard: an entry name must stay inside dir */
+            if (!target.getCanonicalPath().startsWith(dir.getCanonicalPath() + File.separator)) {
+                zin.closeEntry();
+                continue;
+            }
+            target.getParentFile().mkdirs();
+            OutputStream os = new FileOutputStream(target);
+            pump(zin, os);
+            os.close();
+            zin.closeEntry();
+        }
+        zin.close();
+    }
+
+    private static void pump(InputStream in, OutputStream out) throws Exception {
+        byte[] buf = new byte[64 * 1024];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+    }
+
+    /**
+     * ffbin/<name> -> nativeLibraryDir/<libName>. A symlink is what lets yt-dlp
+     * find an executable that Android only allows us to run from that one folder.
+     * Falls back to a byte copy on the rare ROM where symlink() is refused.
+     */
+    private void linkInto(File dir, String name, String libName) {
+        File link = new File(dir, name);
+        if (link.exists()) return;
+        File real = new File(getApplicationInfo().nativeLibraryDir, libName);
+        if (!real.isFile()) return;
+        try {
+            android.system.Os.symlink(real.getAbsolutePath(), link.getAbsolutePath());
+            return;
+        } catch (Throwable ignored) {
+            /* fall through */
+        }
+        try {
+            InputStream in = new java.io.FileInputStream(real);
+            OutputStream os = new FileOutputStream(link);
+            pump(in, os);
+            os.close();
+            in.close();
+            link.setExecutable(true, false);
+        } catch (Exception ignored) {
+            /* no ffmpeg: downloads still work for single-file formats */
+        }
+    }
+
+    // ---- lifecycle ---------------------------------------------------------
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putString("share", pendingShare);
+        web.saveState(out);
+    }
+
+    @Override
+    protected void onRestoreInstanceState(Bundle saved) {
+        super.onRestoreInstanceState(saved);
+        web.restoreState(saved);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (fullscreenChild != null) { exitVideoFullscreen(); return; }
+        if (web.canGoBack()) web.goBack();
+        else super.onBackPressed();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (!inPictureInPicture()) web.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        web.onResume();
+        checkForShellUpdate();
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (videoPlaying) tryEnterPip();
+    }
+
+    private boolean inPictureInPicture() {
+        return Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode();
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode);
+        web.evaluateJavascript(
+            "window.reelPipMode&&window.reelPipMode(" + isInPictureInPictureMode + ")", null);
+        if (!isInPictureInPictureMode) checkForShellUpdate();
+    }
+
+    @Override
+    protected void onDestroy() {
+        /* The server thread dies with the process; nothing to unbind. */
+        if (web != null) web.destroy();
+        super.onDestroy();
+    }
+
+    private void exitVideoFullscreen() {
+        if (fullscreenChild == null) return;
+        ViewGroup parent = (ViewGroup) fullscreenChild.getParent();
+        if (parent != null) parent.removeView(fullscreenChild);
+        fullscreenChild = null;
+        web.setVisibility(View.VISIBLE);
+        if (fullscreenCallback != null) {
+            WebChromeClient.CustomViewCallback cb = fullscreenCallback;
+            fullscreenCallback = null;
+            cb.onCustomViewHidden();
+        }
+    }
+
+    private void tryEnterPip() {
+        if (Build.VERSION.SDK_INT < 26 || !videoPlaying || vw < 16 || vh < 16) return;
+        try {
+            int[] loc = new int[2];
+            web.getLocationInWindow(loc);
+            float d = getResources().getDisplayMetrics().density;
+            RectF hint = new RectF(
+                loc[0] + vx * d, loc[1] + vy * d,
+                loc[0] + (vx + vw) * d, loc[1] + (vy + vh) * d);
+            double ar = hint.width() / hint.height();
+            if (ar < 0.414) ar = 0.414;
+            if (ar > 2.39) ar = 2.39;
+            PictureInPictureParams params = new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational((int) Math.round(ar * 1000), 1000))
+                .setSourceRectHint(new Rect(
+                    Math.round(hint.left), Math.round(hint.top),
+                    Math.round(hint.right), Math.round(hint.bottom)))
+                .build();
+            enterPictureInPictureMode(params);
+        } catch (Exception ignored) {
+            /* OEM without PiP — the app behaves as before */
+        }
+    }
+
+    // ---- share sheet -------------------------------------------------------
+
+    private void handleIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        if (!"text/plain".equals(intent.getType())) return;
+        String link = firstUrl(intent.getStringExtra(Intent.EXTRA_TEXT));
+        if (link == null) {
+            toast("Bu ulanishda havola yo‘q");
+            return;
+        }
+        if (!serverReady) {
+            pendingShare = link;      // boot() picks it up once the engine is up
+            return;
+        }
+        web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(link));
+        intent.setAction(null);
+    }
+
+    private static String firstUrl(String text) {
+        if (text == null) return null;
+        Matcher m = URL_IN_TEXT.matcher(text);
+        return m.find() ? m.group() : null;
+    }
+
+    private SharedPreferences prefs() {
+        return getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    // ---- navigation policy -------------------------------------------------
+
+    /** Our local server stays in the WebView; anything else goes to a browser. */
+    private boolean handleNavigation(String url) {
+        if (url.startsWith("file://")) return false;
+        if (url.startsWith("http://" + LOCAL + "/")) return false;
+        if (url.startsWith("http://") || url.startsWith("https://")) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Exception ignored) {
+                toast("Ochib bo‘lmadi: " + url);
+            }
+            return true;
+        }
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception ignored) {
+            /* an app that is not installed is not an error worth reporting */
+        }
+        return true;
+    }
+
+    // ---- exports -----------------------------------------------------------
+
+    /**
+     * Files already live on the phone, so this is not "download" any more — it
+     * copies a finished file into the public Downloads folder so other apps and
+     * a USB connection can see it.
+     */
+    private void saveToPhone(String url, String userAgent, String contentDisposition,
+                             String mimeType, long contentLength) {
+        if (url == null || url.isEmpty()) return;
+        try {
+            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+            if (userAgent != null) r.addRequestHeader("User-Agent", userAgent);
+            if (mimeType != null && !mimeType.isEmpty()) r.setMimeType(mimeType);
+            String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
+            r.setTitle(name);
+            r.setDescription("Reel");
+            r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            dm.enqueue(r);
+            toast("↓ Yuklamalar papkasiga ko‘chirilmoqda: " + name);
+        } catch (Exception ex) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+            } catch (Exception ignored) {
+                toast("Ochib bo‘lmadi: " + ex.getMessage());
+            }
+        }
+    }
+
+    /** Hand a finished file to another app (messenger, drive, editor…). */
+    private void shareFile(String url) {
+        try {
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("*/*");
+            send.putExtra(Intent.EXTRA_STREAM, Uri.parse(url));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send, "Ulashish"));
+        } catch (Exception e) {
+            toast("Ulab bo‘lmadi — faylni Yuklamalar orqali oling");
+        }
+    }
+
+    private void toast(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+
+    // ---- shell self-update -------------------------------------------------
+
+    /**
+     * The UI ships inside the APK now, so unlike the thin shell this build has
+     * nothing to fetch for a screen change — only a real engine update needs a
+     * new APK. GitHub is the channel that works when no PC is around; the
+     * download URL is a plain CDN redirect, so no token and no API rate limit.
+     */
+    private void checkForShellUpdate() {
+        if (checkingUpdate) return;
+        checkingUpdate = true;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String[] info = null;
+                try {
+                    String repo = repoSlug();
+                    if (repo != null) {
+                        info = newerFrom("https://github.com/" + repo
+                            + "/releases/latest/download/app.json", null);
+                    }
+                } catch (Exception ignored) {
+                    /* no repo configured yet, or no network: stay on this build */
+                }
+                final String[] result = info;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        checkingUpdate = false;
+                        if (result != null) offerInstall(result[0], result[1]);
+                    }
+                });
+            }
+        }, "reel-update").start();
+    }
+
+    /** Returns {apkUrl, versionName} when a strictly newer build exists. */
+    private String[] newerFrom(String metaUrl, String apkBase) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(metaUrl).openConnection();
+            c.setConnectTimeout(6000);
+            c.setReadTimeout(6000);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("User-Agent", "Reel-Mobile");
+            if (c.getResponseCode() != 200) return null;
+            JSONObject j = new JSONObject(slurpStream(c.getInputStream()));
+            c.disconnect();
+            int code = j.optInt("versionCode", 0);
+            if (code <= installedVersionCode()) return null;
+            String file = j.optString("file", "");
+            if (!file.endsWith(".apk") || file.contains("/") || file.contains("..")) return null;
+            String direct = j.optString("url", "");
+            String base = apkBase != null ? apkBase
+                : "https://github.com/" + repoSlug() + "/releases/latest/download/";
+            String apk = direct.startsWith("http") ? direct : base + file;
+            return new String[]{apk, j.optString("versionName", String.valueOf(code))};
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String slurpStream(InputStream in) throws Exception {
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        pump(in, o);
+        in.close();
+        return o.toString("UTF-8");
+    }
+
+    private void offerInstall(String apkUrl, String versionName) {
+        try {
+            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(apkUrl));
+            r.setMimeType("application/vnd.android.package-archive");
+            r.setTitle("Reel " + versionName);
+            r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            r.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "reel-update.apk");
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            dm.enqueue(r);
+            toast("Yangi versiya " + versionName + " yuklanmoqda");
+        } catch (Exception e) {
+            toast("Yangilanish yuklanmadi: " + e.getMessage());
+        }
+    }
+
+    private String repoSlug() {
+        String raw = prefs().getString(KEY_REPO, "");
+        if (raw == null || raw.trim().isEmpty()) raw = DEFAULT_REPO;
+        String v = raw.trim().replaceFirst("^https?://github\\.com/", "")
+                      .replaceFirst("/+$", "").replaceFirst("/releases.*$", "");
+        Matcher m = REPO_SLUG.matcher(v);
+        return m.matches() ? v : null;
+    }
+
+    private int installedVersionCode() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    // ---- JS bridge ---------------------------------------------------------
+
+    private final class Bridge {
+
+        @JavascriptInterface
+        public String isLocalMode() {
+            return "1";
+        }
+
+        @JavascriptInterface
+        public String host() {
+            return LOCAL;
+        }
+
+        @JavascriptInterface
+        public String version() {
+            return BuildConfig.VERSION_NAME;
+        }
+
+        @JavascriptInterface
+        public String storageDir() {
+            return getExternalFilesDir(Environment.DIRECTORY_MOVIES) != null
+                ? "Telefon xotirasi / Reel" : "Ilova xotirasi / Reel";
+        }
+
+        @JavascriptInterface
+        public void checkUpdate() {
+            checkForShellUpdate();
+        }
+
+        @JavascriptInterface
+        public String getRepo() {
+            String r = prefs().getString(KEY_REPO, "");
+            return r == null ? "" : r;
+        }
+
+        @JavascriptInterface
+        public void setRepo(final String raw) {
+            prefs().edit().putString(KEY_REPO, raw == null ? "" : raw.trim()).apply();
+        }
+
+        @JavascriptInterface
+        public void shareMedia(final String url) {
+            if (url == null || !url.startsWith("http://" + LOCAL)) return;
+            runOnUiThread(new Runnable() {
+                @Override public void run() { shareFile(url); }
+            });
+        }
+
+        @JavascriptInterface
+        public void setTheme(final String mode) {
+            prefs().edit().putString(KEY_THEME, "dark".equals(mode) ? "dark" : "light").apply();
+            runOnUiThread(new Runnable() {
+                @Override public void run() { paintBars("dark".equals(mode)); }
+            });
+        }
+
+        @JavascriptInterface
+        public void videoState(String json) {
+            try {
+                JSONObject o = new JSONObject(json);
+                videoPlaying = o.optBoolean("playing", false);
+                vx = (float) o.optDouble("x", 0);
+                vy = (float) o.optDouble("y", 0);
+                vw = (float) o.optDouble("w", 0);
+                vh = (float) o.optDouble("h", 0);
+            } catch (Exception ignored) {
+                videoPlaying = false;
+            }
+        }
+
+        @JavascriptInterface
+        public String pipSupport() {
+            return Build.VERSION.SDK_INT >= 26 ? "1" : "0";
+        }
+
+        @JavascriptInterface
+        public void enterPip() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { tryEnterPip(); }
+            });
+        }
+
+        @JavascriptInterface
+        public void retry() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    bootFailed = false;
+                    bootError = "";
+                    bootPanel.setVisibility(View.VISIBLE);
+                    setBoot("Qayta ishga tushmoqda…");
+                    startBoot();
+                }
+            });
+        }
+    }
+
+    private void paintBars(boolean dark) {
+        int bg = dark ? Color.parseColor("#0c0d11") : Color.parseColor("#f3f3f6");
+        if (Build.VERSION.SDK_INT >= 35) {
+            /* Android 15+ ignores statusBarColor/navigationBarColor — the bars are
+               transparent and the WINDOW background shows through, so paint that.
+               This is what removes the white strips above and below the app. */
+            getWindow().setBackgroundDrawable(
+                new android.graphics.drawable.ColorDrawable(bg));
+        } else {
+            getWindow().setStatusBarColor(bg);
+            getWindow().setNavigationBarColor(bg);
+        }
+        View decor = getWindow().getDecorView();
+        int f = decor.getSystemUiVisibility();
+        if (dark) {
+            f &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            f &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        } else {
+            f |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            f |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        }
+        decor.setSystemUiVisibility(f);
+        web.setBackgroundColor(bg);
+        if (bootPanel != null) bootPanel.setBackgroundColor(bg);
+        if (bootText != null) bootText.setTextColor(dark ? Color.parseColor("#ececf1")
+                                                        : Color.parseColor("#16161d"));
+    }
+}

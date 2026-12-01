@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The shell paints the app's own background, so there is no white or black
+         flash before the page arrives. The on-device build also shows its boot
+         progress on this same colour, so the first frame is already "the app".
+         windowLightNavigationBar is API 27+; older versions ignore it. -->
+    <style name="ReelTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/reel_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

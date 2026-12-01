@@ -1,0 +1,803 @@
+"""Reel Mobile — LAN server: videodl engine + static mobile UI.
+
+Standalone: runs on the Python bundled inside Reel (yt-dlp included), so no
+venv or pip install is needed:
+
+    D:\\advanced-fullstack-chatbot\\Reel\\resources\\python\\python.exe server.py
+    (or just double-click run.bat)
+
+    REEL_MOBILE_PORT=9000 python server.py         # custom port
+
+Android (Chaquopy): the Java layer sets REEL_WEB_DIR / REEL_DATA_DIR /
+REEL_DOWNLOAD_DIR / REEL_BIND / REEL_FFMPEG_DIR before importing this module,
+then calls serve(host="127.0.0.1", port=...). Unset, everything falls back to
+the original Windows behaviour.
+
+Open http://<PC-LAN-IP>:8787 on a phone in the same Wi-Fi network.
+"""
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import json
+import mimetypes
+import os
+import re
+import shutil
+import socket
+import sys
+import threading
+import time
+import uuid
+from email.utils import formatdate
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, quote, unquote, urlsplit
+
+ROOT = Path(__file__).resolve().parent
+# Path overrides (Android/Chaquopy sets these) with the Windows defaults kept
+# as fallback so the PC behaviour is unchanged.
+WEB = Path(os.environ.get("REEL_WEB_DIR") or (ROOT / "web"))
+DATA = Path(os.environ.get("REEL_DATA_DIR") or (ROOT / "reel-mobile-data"))
+DOWNLOAD_DIR = Path(os.environ.get("REEL_DOWNLOAD_DIR") or (DATA / "downloads"))
+APK_DIR = DATA / "apk"   # build.ps1 puts the signed shell + app.json here
+# Set by the Android layer. The UI reads it from /api/init and switches its
+# wording/affordances (no server address to edit, files already on the phone).
+LOCAL_MODE = os.environ.get("REEL_LOCAL", "").strip().lower() in {"1", "true", "yes"}
+# On-device the APK dir is simply never populated; app_manifest() already
+# returns {"available": False, "reason": "no-manifest"} when app.json is absent.
+
+# REEL_RESOURCES may not exist on device; tolerating that is fine because it is
+# only probed via .is_file()/.is_dir() below and never opened unconditionally.
+REEL_RESOURCES = Path(
+    os.environ.get("REEL_RESOURCES", r"D:\advanced-fullstack-chatbot\Reel\resources")
+).resolve()
+
+# On Android, videodl is a sibling package sitting next to server.py on
+# sys.path, so try the plain relative import first. Only if that fails do we
+# fall back to the PC layout, where videodl lives under REEL_RESOURCES.
+try:
+    from videodl import config as videodl_config  # noqa: E402
+    from videodl import history, presets  # noqa: E402
+    from videodl.engine import DownloadEngine  # noqa: E402
+    from videodl.models import DownloadRequest  # noqa: E402
+except ImportError:
+    if str(REEL_RESOURCES) not in sys.path:
+        sys.path.insert(0, str(REEL_RESOURCES))
+    from videodl import config as videodl_config  # noqa: E402
+    from videodl import history, presets  # noqa: E402
+    from videodl.engine import DownloadEngine  # noqa: E402
+    from videodl.models import DownloadRequest  # noqa: E402
+
+PORT = int(os.environ.get("REEL_MOBILE_PORT", "8787"))
+# Optional shared secret: when set, every /api/* call must send X-Reel-Token.
+TOKEN = os.environ.get("REEL_MOBILE_TOKEN", "").strip()
+MAX_BODY_BYTES = 64 * 1024
+# A home line carries ~2 heavy streams comfortably; more jobs starve playback.
+MAX_ACTIVE_JOBS = int(os.environ.get("REEL_MOBILE_MAX_JOBS", "2"))
+JOB_RETENTION_SECONDS = 30 * 60
+
+MEDIA_EXTENSIONS = {
+    "mp4", "mkv", "webm", "mov", "avi", "wmv", "flv", "m4v", "mpg", "mpeg",
+    "ts", "m2ts", "mts", "3gp", "ogv",
+}
+AUDIO_EXTENSIONS = {"mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma"}
+LIST_LIMIT = 500
+
+
+def configure_videodl() -> None:
+    data_root = DATA / "videodl"
+    videodl_config.CONFIG_DIR = str(data_root / "config")
+    videodl_config.DATA_DIR = str(data_root / "data")
+    videodl_config.LOG_DIR = str(data_root / "logs")
+    videodl_config.SETTINGS_PATH = str(Path(videodl_config.CONFIG_DIR) / "settings.json")
+    history.DB_PATH = str(data_root / "data" / "history.db")
+    for d in (videodl_config.CONFIG_DIR, videodl_config.DATA_DIR, videodl_config.LOG_DIR):
+        Path(d).mkdir(parents=True, exist_ok=True)
+
+
+def current_settings() -> videodl_config.Settings:
+    DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    return videodl_config.Settings(
+        download_dir=str(DOWNLOAD_DIR),
+        default_preset="best",
+        filename_template="%(title).180s [%(id)s].%(ext)s",
+        create_subfolders_by_site=False,
+        windows_safe_filenames=True,
+        ignore_existing=True,
+        write_thumbnail=False,
+        write_info_json=False,
+        retries=5,
+        concurrent_fragments=4,
+        http_chunk_size="10M",
+        noplaylist=True,
+    )
+
+
+def ffmpeg_opts() -> dict:
+    opts = {"socket_timeout": 60, "retries": 5, "fragment_retries": 5,
+            "concurrent_fragment_downloads": 4}
+    # On Android REEL_FFMPEG_DIR points at a dir with symlinks named exactly
+    # "ffmpeg"/"ffprobe" — precisely what yt-dlp's ffmpeg_location expects.
+    env_dir = os.environ.get("REEL_FFMPEG_DIR", "").strip()
+    if env_dir and Path(env_dir).is_dir():
+        opts["ffmpeg_location"] = env_dir
+        return opts
+    bundled = REEL_RESOURCES / "ffmpeg" / "ffmpeg.exe"
+    if bundled.is_file():
+        opts["ffmpeg_location"] = str(bundled.parent)
+    return opts
+
+
+def is_public_http_url(url: str) -> bool:
+    """Reject non-http(s), credentials, localhost and non-public targets (SSRF)."""
+    try:
+        parsed = urlsplit(url.strip())
+        if parsed.scheme.lower() not in {"http", "https"}:
+            return False
+        if not parsed.hostname or parsed.username or parsed.password:
+            return False
+        if len(url) > 4096:
+            return False
+        host = parsed.hostname.strip().strip("[]").rstrip(".").lower()
+        if host in {"localhost", "localhost.localdomain"} or host.endswith((".local", ".internal")):
+            return False
+        port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+        try:
+            candidate = [ipaddress.ip_address(host)]
+        except ValueError:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            candidate = [ipaddress.ip_address(i[4][0]) for i in infos]
+        return bool(candidate) and all(ip.is_global for ip in candidate)
+    except (ValueError, OSError):
+        return False
+
+
+class Job:
+    def __init__(self, job_id: str, url: str, preset: str) -> None:
+        self.id = job_id
+        self.url = url
+        self.preset = preset
+        self.status = "queued"          # queued|downloading|processing|done|error|cancelled
+        self.percent: float | None = None
+        self.downloaded = 0
+        self.total = 0
+        self.speed: float | None = None
+        self.eta: float | None = None
+        self.title = ""
+        self.filepath = ""
+        self.error = ""
+        self.cancel_event = threading.Event()
+        self.created_at = time.time()
+
+    def snapshot(self) -> dict:
+        return {
+            "jobId": self.id, "status": self.status, "percent": self.percent,
+            "downloaded": self.downloaded, "total": self.total, "speed": self.speed,
+            "eta": self.eta, "title": self.title, "error": self.error,
+            "file": Path(self.filepath).name if self.filepath else "",
+        }
+
+
+JOBS: dict[str, Job] = {}
+JOBS_LOCK = threading.Lock()
+ACTIVE = threading.Semaphore(MAX_ACTIVE_JOBS)
+
+# yt-dlp writes its format fragments ("<title> [id].f398.mp4") and the merge
+# scratch file ("<title> [id].temp.mp4") next to the final output, i.e. both
+# into DOWNLOAD_DIR. Two jobs for the SAME url therefore share those names and
+# destroy each other: one job renames or deletes the fragment the other one is
+# still writing, which leaves orphaned .fNNN/.temp files in the library.
+# "paths.temp" only isolates .part files, so the real guard is: never run two
+# jobs for one url at the same time.
+URL_LOCKS: dict[str, threading.Lock] = {}
+URL_LOCKS_GUARD = threading.Lock()
+
+
+def url_lock(url: str) -> threading.Lock:
+    with URL_LOCKS_GUARD:
+        lock = URL_LOCKS.get(url)
+        if lock is None:
+            lock = URL_LOCKS[url] = threading.Lock()
+        return lock
+
+
+def _prune_jobs_locked() -> None:
+    cutoff = time.time() - JOB_RETENTION_SECONDS
+    for job_id in [
+        jid
+        for jid, j in JOBS.items()
+        if j.status in {"done", "error", "cancelled"} and j.created_at < cutoff
+    ]:
+        JOBS.pop(job_id, None)
+
+
+def _progress_hook(job: Job):
+    def hook(event: dict) -> None:
+        if job.cancel_event.is_set():
+            import yt_dlp
+            raise yt_dlp.utils.DownloadError("DOWNLOAD_CANCELLED_BY_USER")
+        status = event.get("status")
+        if status == "downloading":
+            # Two-stream presets emit a second "downloading" after "finished";
+            # never walk back from processing to downloading.
+            if job.status in {"processing", "done", "error", "cancelled"}:
+                return
+            total = int(event.get("total_bytes") or event.get("total_bytes_estimate") or 0)
+            done = int(event.get("downloaded_bytes") or 0)
+            job.status = "downloading"
+            job.downloaded, job.total = done, total
+            job.percent = done / total * 100 if total else None
+            job.speed = event.get("speed")
+            job.eta = event.get("eta")
+        elif status == "finished":
+            job.status = "processing"
+            job.percent = 100.0
+    return hook
+
+
+def _run_download(job: Job) -> None:
+    partials = DOWNLOAD_DIR / ".partials" / job.id
+    acquired = ACTIVE.acquire(timeout=6 * 3600)
+    if not acquired:
+        job.status = "error"
+        job.error = "Navbat juda uzun — keyinroq qayta urinib ko'ring"
+        return
+    same_url = url_lock(job.url)
+    url_held = same_url.acquire(timeout=6 * 3600)
+    if not url_held:
+        ACTIVE.release()
+        job.status = "error"
+        job.error = "Bu havola allaqachon yuklanmoqda — birozdan keyin qayta urinib ko'ring"
+        return
+    try:
+        # Per-job temp dir: videodl's shared .partials cleanup would otherwise
+        # delete in-flight fragments of other concurrent jobs on any error.
+        settings = current_settings()
+        engine = DownloadEngine(settings, progress_callback=_progress_hook(job))
+        request = DownloadRequest(
+            url=job.url, preset=job.preset, dest=str(DOWNLOAD_DIR),
+            playlist=False,
+            extra_opts={**ffmpeg_opts(), "paths": {"temp": str(partials)}},
+        )
+        job.status = "downloading"
+        result = engine.download(request)
+        if job.cancel_event.is_set():
+            job.status = "cancelled"
+            job.error = "Bekor qilindi"
+        elif result.status == "ok":
+            job.status = "done"
+            job.title = result.title or ""
+            job.filepath = result.filepath or ""
+            job.percent = 100.0
+        else:
+            job.status = "error"
+            job.error = result.error or "noma'lum xatolik"
+        # History must never downgrade a finished download to an error.
+        # Pass the path explicitly: HistoryStore's default was bound at import
+        # time and would otherwise write into the desktop Reel app's DB.
+        try:
+            store = history.HistoryStore(path=str(Path(videodl_config.DATA_DIR) / "history.db"))
+            try:
+                store.record(result)
+            finally:
+                store.close()
+        except Exception:  # noqa: BLE001
+            pass
+    except Exception as exc:  # noqa: BLE001
+        job.status = "cancelled" if job.cancel_event.is_set() else "error"
+        job.error = "Bekor qilindi" if job.cancel_event.is_set() else str(exc)[:300]
+    finally:
+        same_url.release()
+        ACTIVE.release()
+        try:
+            partials.rmdir()
+        except OSError:
+            pass
+
+
+PROBE_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def probe_payload(url: str) -> dict:
+    hit = PROBE_CACHE.get(url)
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    probe = DownloadEngine(current_settings()).probe(url)
+    heights = [h for h in (probe.available_heights or []) if presets.has_preset(str(h))]
+    payload = {
+        "title": probe.title, "extractor": probe.extractor, "uploader": probe.uploader,
+        "duration": probe.duration, "resolution": probe.resolution,
+        "heights": heights, "thumbnail": probe.thumbnail,
+        "isPlaylist": bool(probe.is_playlist), "nEntries": probe.n_entries,
+    }
+    if len(PROBE_CACHE) > 64:
+        PROBE_CACHE.clear()
+    PROBE_CACHE[url] = (time.time(), payload)
+    return payload
+
+
+# yt-dlp names its per-format fragments "<title> [id].f398.mp4" and the merge
+# scratch file "<title> [id].temp.mp4". Both end in a real media extension, so a
+# suffix test alone lets them into the library as unplayable "duplicates" of a
+# video that is already there. The stem is "<name>[id]" for a finished file, so
+# these endings only ever appear on leftovers.
+INTERMEDIATE_RE = re.compile(r"\.(?:f\d+|temp|part\d*|ytdl|unwanted)$", re.IGNORECASE)
+
+
+def list_files(ext_set: set[str]) -> list[dict]:
+    files = []
+    if not DOWNLOAD_DIR.is_dir():
+        return files
+    for entry in DOWNLOAD_DIR.iterdir():
+        if not entry.is_file() or entry.name.startswith("."):
+            continue
+        if entry.suffix[1:].lower() not in ext_set:
+            continue
+        if INTERMEDIATE_RE.search(entry.stem):
+            continue
+        try:
+            info = entry.stat()
+        except OSError:
+            continue  # vanished mid-scan
+        files.append({"name": entry.name, "extension": entry.suffix[1:].lower(),
+                      "size": info.st_size, "modifiedAt": info.st_mtime})
+    files.sort(key=lambda f: f["modifiedAt"], reverse=True)
+    return files[:LIST_LIMIT]
+
+
+def resolve_media(name: str) -> Path | None:
+    """Resolve a served file inside DOWNLOAD_DIR only (no traversal, like main.cjs)."""
+    if "\x00" in name:
+        return None
+    root = DOWNLOAD_DIR.resolve()
+    target = (root / unquote(name)).resolve()
+    if target.parent != root:
+        return None
+    if target.suffix[1:].lower() not in MEDIA_EXTENSIONS | AUDIO_EXTENSIONS:
+        return None
+    if not target.is_file():
+        return None
+    return target
+
+
+AUDIO_PRESETS = {"mp3", "m4a"}
+
+
+def existing_same_type(url: str, preset: str) -> str | None:
+    """Same URL + same media TYPE already downloaded and still on disk?
+
+    History rows whose file was deleted from the library do not count, so a
+    removed video can be re-downloaded. The other type (e.g. audio of a video
+    that exists) is always allowed.
+    """
+    want_audio = preset in AUDIO_PRESETS
+    db = Path(videodl_config.DATA_DIR) / "history.db"
+    if not db.is_file():
+        return None
+    try:
+        import sqlite3
+        con = sqlite3.connect(str(db))
+        con.row_factory = sqlite3.Row
+        try:
+            rows = con.execute(
+                "SELECT filepath, preset FROM downloads"
+                " WHERE url = ? AND status = 'ok' ORDER BY id DESC LIMIT 50",
+                (url,),
+            ).fetchall()
+        finally:
+            con.close()
+    except Exception:  # noqa: BLE001
+        return None
+    for r in rows:
+        same_type = ((r["preset"] or "").lower() in AUDIO_PRESETS) == want_audio
+        fp = r["filepath"] or ""
+        if not fp:
+            continue
+        # A leftover fragment recorded as "ok" must not block a real re-download.
+        if INTERMEDIATE_RE.search(Path(fp).stem):
+            continue
+        if same_type and Path(fp).is_file():
+            return Path(fp).name
+    return None
+
+
+def web_build() -> str:
+    """Fingerprint of everything the phone renders.
+
+    It changes the moment any web file is edited, so "is there a newer build?"
+    needs no manual version bump anywhere — the files themselves are the source
+    of truth. Twelve hex chars is enough to compare and cheap to stat.
+    """
+    parts = []
+    try:
+        for p in sorted(WEB.glob("*")):
+            if p.is_file():
+                st = p.stat()
+                parts.append(f"{p.name}:{st.st_size:x}:{int(st.st_mtime):x}")
+    except OSError:
+        return "unknown"
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
+
+
+def app_manifest() -> dict:
+    """Which Android shell version the phone should be running, if any.
+
+    build.ps1 writes apk/app.json next to the signed APK. A hand-edited or
+    path-shaped file name is rejected instead of being resolved.
+    """
+    f = APK_DIR / "app.json"
+    if not f.is_file():
+        return {"available": False, "reason": "no-manifest"}
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"available": False, "reason": "bad-manifest"}
+    name = str(d.get("file", ""))
+    if (not name.endswith(".apk") or "/" in name or "\\" in name
+            or ".." in name or not (APK_DIR / name).is_file()):
+        return {"available": False, "reason": "no-file"}
+    out = {k: v for k, v in d.items() if k in ("versionCode", "versionName", "notes")}
+    out.update({"available": True, "file": name, "url": "/apk/" + name,
+                "size": (APK_DIR / name).stat().st_size})
+    return out
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "ReelMobile/1.0"
+    protocol_version = "HTTP/1.1"  # keep-alive: every poll/seek reuses the socket
+    timeout = 30                   # a stalled client must not pin its thread
+
+    # ---- plumbing ----------------------------------------------------------
+    def _json(self, payload, code: int = 200, *, head_only: bool = False) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if not head_only:
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+    def _body(self) -> dict:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            return {}
+        if not 0 <= length <= MAX_BODY_BYTES:
+            return {}
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            return json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            return {}
+
+    def _authorized(self) -> bool:
+        # DNS-rebinding guard: Host must name this machine by IP/localhost, so a
+        # hostile page whose domain resolves into the LAN cannot call the API.
+        host = (self.headers.get("Host") or "").split(":")[0].strip("[]").lower()
+        try:
+            ip = ipaddress.ip_address(host)
+            if not (ip.is_loopback or ip == ipaddress.ip_address(lan_ip())):
+                return False
+        except ValueError:
+            if host not in {"localhost", ""}:
+                return False
+        if TOKEN:
+            return (self.headers.get("X-Reel-Token") or "") == TOKEN
+        return True
+
+    def log_message(self, fmt, *args):  # quieter console
+        pass
+
+    def _guarded(self, fn) -> None:
+        try:
+            fn()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass  # client vanished mid-stream — routine for range seeks on mobile
+
+    # ---- routing -----------------------------------------------------------
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._authorized():
+            return self._json({"error": "not authorized"}, 403)
+        path = urlsplit(self.path).path
+        if path.startswith("/api/"):
+            self._guarded(lambda: self._get_api(path))
+        elif path.startswith("/media/"):
+            self._guarded(lambda: self._get_media(path))
+        elif path.startswith("/apk/"):
+            self._guarded(lambda: self._get_apk(path))
+        else:
+            self._guarded(lambda: self._get_static(path))
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        if not self._authorized():
+            return self._json({"error": "not authorized"}, 403, head_only=True)
+        path = urlsplit(self.path).path
+        if path.startswith("/api/"):
+            return self._json({"error": "use GET"}, 405, head_only=True)
+        if path.startswith("/media/"):
+            self._guarded(lambda: self._get_media(path, head_only=True))
+        elif path.startswith("/apk/"):
+            self._guarded(lambda: self._get_apk(path, head_only=True))
+        else:
+            self._guarded(lambda: self._get_static(path, head_only=True))
+
+
+    def do_POST(self) -> None:  # noqa: N802
+        if not self._authorized():
+            return self._json({"error": "not authorized"}, 403)
+        path = urlsplit(self.path).path
+        body = self._body()
+        try:
+            if path == "/api/probe":
+                url = str(body.get("url", "")).strip()
+                if not is_public_http_url(url):
+                    return self._json({"error": "Yaroqli public http/https havola kerak"}, 400)
+                return self._json(probe_payload(url))
+            if path == "/api/download":
+                url = str(body.get("url", "")).strip()
+                preset = str(body.get("preset", "best")).strip().lower()
+                if not is_public_http_url(url):
+                    return self._json({"error": "Yaroqli public http/https havola kerak"}, 400)
+                if not presets.has_preset(preset):
+                    return self._json({"error": f"Noma'lum preset: {preset}"}, 400)
+                dup = existing_same_type(url, preset)
+                if dup:
+                    # name the format that is already there: "duplicate" without
+                    # a reason reads like a bug to the user
+                    if preset in AUDIO_PRESETS:
+                        msg = f"Bu videoning audio nusxasi allaqachon kutubxonada ({Path(dup).suffix.lstrip('.').upper()})"
+                    else:
+                        msg = f"Bu video allaqachon kutubxonada ({Path(dup).suffix.lstrip('.').upper()})"
+                    return self._json({"error": msg, "duplicate": True, "file": dup}, 409)
+                job = Job(uuid.uuid4().hex[:12], url, preset)
+                with JOBS_LOCK:
+                    _prune_jobs_locked()
+                    JOBS[job.id] = job
+                threading.Thread(target=_run_download, args=(job,), daemon=True).start()
+                return self._json({"jobId": job.id})
+            if path == "/api/delete":
+                target = resolve_media(str(body.get("file", "")))
+                if target is None:
+                    return self._json({"error": "Fayl topilmadi"}, 404)
+                trash = DOWNLOAD_DIR / ".trash"  # same filesystem as downloads -> atomic rename
+                trash.mkdir(parents=True, exist_ok=True)
+                dest = trash / f"{int(time.time())}__{target.name}"
+                try:
+                    target.replace(dest)  # moved to trash, recoverable — never hard-deleted
+                except OSError:
+                    shutil.move(str(target), str(dest))  # cross-device fallback
+                return self._json({"ok": True, "trashed": dest.name})
+            if path == "/api/cancel":
+                with JOBS_LOCK:
+                    job = JOBS.get(str(body.get("jobId", "")))
+                if job is None:
+                    return self._json({"error": "Job topilmadi"}, 404)
+                job.cancel_event.set()
+                return self._json({"ok": True})
+            return self._json({"error": "not found"}, 404)
+        except Exception as exc:  # noqa: BLE001
+            return self._json({"error": str(exc)[:300]}, 500)
+
+    def _get_api(self, path: str) -> None:
+        if path == "/api/init":
+            return self._json({
+                "presets": [{"key": p.key, "label": p.label, "kind": p.kind,
+                             "height": p.height, "description": p.description}
+                            for p in presets.list_presets()],
+                "downloadDir": str(DOWNLOAD_DIR),
+                # The UI asks us, not the other way round: on the PC build this is
+                # False, so address-editing and "download to phone" stay available.
+                "local": LOCAL_MODE,
+                "engine": {"name": "yt-dlp", "via": "videodl"},
+                # the phone compares this against the copy it loaded; when it
+                # changes there is a newer UI and the app offers one-tap reload
+                "build": web_build(),
+                "app": app_manifest(),
+            })
+        if path == "/api/app":
+            # the Android shell asks only this, and only on start/resume
+            return self._json(app_manifest())
+        if path == "/api/progress":
+            job_id = parse_qs(urlsplit(self.path).query).get("job", [""])[0]
+            with JOBS_LOCK:
+                job = JOBS.get(job_id)
+            return self._json(job.snapshot() if job else {"error": "not found"},
+                              200 if job else 404)
+        if path == "/api/history":
+            store = history.HistoryStore(path=str(Path(videodl_config.DATA_DIR) / "history.db"))
+            try:
+                return self._json({"rows": [dict(r) for r in store.recent(30)]})
+            finally:
+                store.close()
+        if path == "/api/library":
+            kind = parse_qs(urlsplit(self.path).query).get("kind", ["video"])[0]
+            exts = AUDIO_EXTENSIONS if kind == "audio" else MEDIA_EXTENSIONS
+            return self._json({"files": list_files(exts), "dir": str(DOWNLOAD_DIR)})
+        return self._json({"error": "not found"}, 404)
+
+    def _get_media(self, path: str, *, head_only: bool = False) -> None:
+        target = resolve_media(path[len("/media/"):])
+        if target is None:
+            return self._json({"error": "not found"}, 404)
+        ctype = {".mp4": "video/mp4", ".mkv": "video/x-matroska", ".webm": "video/webm",
+                 ".mov": "video/quicktime", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
+                 ".aac": "audio/aac", ".flac": "audio/flac", ".ogg": "audio/ogg",
+                 ".opus": "audio/ogg"}.get(target.suffix.lower())
+        ctype = ctype or mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        size = target.stat().st_size
+
+        # Range support: mobile <video>/<audio> players need 206 to seek.
+        # RFC 9110 forms: "bytes=a-b", "bytes=a-", "bytes=-N" (last N bytes).
+        start, end = 0, size - 1
+        partial = False
+        match = re.match(r"^bytes=(\d*)-(\d*)$", self.headers.get("Range", "").strip())
+        if match:
+            s, e = match.group(1), match.group(2)
+            if not s and not e:
+                pass  # unspecifiable → serve the whole file
+            elif not s:
+                start, end = max(0, size - int(e)), size - 1
+                partial = True
+            else:
+                start = int(s)
+                end = min(int(e) if e else size - 1, size - 1)
+                partial = True
+            if partial and (start >= size or start > end):
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Accept-Ranges", "bytes")
+        # ?dl=1 → the browser saves straight to the phone instead of streaming.
+        if parse_qs(urlsplit(self.path).query).get("dl") == ["1"]:
+            ascii_name = re.sub(r"[^\x20-\x7e]", "", target.name).replace('"', "") or "media"
+            quoted = quote(target.name, safe="")
+            disposition = f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quoted}'
+            self.send_header("Content-Disposition", disposition)
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        if head_only:
+            return
+        with target.open("rb") as f:
+            f.seek(start)
+            remaining = end - start + 1
+            while remaining > 0:
+                chunk = f.read(min(1024 * 256, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                self.wfile.write(chunk)
+
+    def _get_static(self, path: str, *, head_only: bool = False) -> None:
+        if path in ("/", "", "/share", "/share/"):
+            # /share is the Web Share Target entry point (manifest.share_target)
+            path = "/index.html"
+        target = (WEB / path.lstrip("/")).resolve()
+        if not target.is_relative_to(WEB.resolve()) or not target.is_file():
+            return self._json({"error": "not found"}, 404)
+        ctype = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+                 ".js": "text/javascript; charset=utf-8", ".webmanifest": "application/manifest+json",
+                 ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
+                 ".json": "application/json"}.get(target.suffix.lower(), "application/octet-stream")
+        stat = target.stat()
+        last_modified = formatdate(stat.st_mtime, usegmt=True)
+        # Revalidate-everything keeps the phone on the newest build; matching
+        # If-Modified-Since turns that revalidation into a cheap 304.
+        if self.headers.get("If-Modified-Since") == last_modified:
+            self.send_response(304)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Last-Modified", last_modified)
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(body)
+
+    def _get_apk(self, path: str, *, head_only: bool = False) -> None:
+        """Hand the signed shell to a phone that reported an older version.
+
+        Exact file name only, .apk only, inside APK_DIR only — and streamed, so
+        a 30 KB file never has to sit in memory next to a running download.
+        """
+        name = unquote(path[len("/apk/"):]).strip("/")
+        if not name.endswith(".apk") or "/" in name or "\\" in name or ".." in name:
+            return self._json({"error": "not found"}, 404)
+        target = (APK_DIR / name).resolve()
+        if not target.is_relative_to(APK_DIR.resolve()) or not target.is_file():
+            return self._json({"error": "not found"}, 404)
+        size = target.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", "application/vnd.android.package-archive")
+        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if head_only:
+            return
+        with target.open("rb") as fh:
+            shutil.copyfileobj(fh, self.wfile, 256 * 1024)
+
+
+_LAN_IP: str | None = None
+
+
+def lan_ip() -> str:
+    global _LAN_IP
+    if _LAN_IP is not None:
+        return _LAN_IP
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        _LAN_IP = s.getsockname()[0]
+    except OSError:
+        _LAN_IP = "127.0.0.1"
+    finally:
+        s.close()
+    return _LAN_IP
+
+
+class Server(ThreadingHTTPServer):
+    request_queue_size = 64  # default 5 drops bursts of shell files + polls
+
+    def handle_error(self, request, client_address):
+        # A phone closing a stream mid-transfer (seek / dl cancel) is normal;
+        # don't spam the log with a traceback for it.
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def serve(host: str | None = None, port: int | None = None) -> None:
+    """Build the ThreadingHTTPServer and block in serve_forever().
+
+    The Android (Chaquopy) layer imports this module and calls
+    serve(host="127.0.0.1", port=...) on its own thread; main() below keeps the
+    original PC entry point. The Host-header guard accepts 127.0.0.1:PORT and
+    localhost:PORT unchanged (loopback IPs pass ip.is_loopback).
+    """
+    configure_videodl()
+    current_settings()
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DOWNLOAD_DIR / ".partials").mkdir(parents=True, exist_ok=True)
+    APK_DIR.mkdir(parents=True, exist_ok=True)
+    bind = host or os.environ.get("REEL_BIND") or "0.0.0.0"
+    use_port = PORT if port is None else int(port)
+    server = Server((bind, use_port), Handler)
+    print(f"Reel Mobile: http://{lan_ip()}:{use_port}  (local: http://127.0.0.1:{use_port})")
+    print(f"Downloads:   {DOWNLOAD_DIR}")
+    print(f"UI build:    {web_build()}  |  shell: "
+          + (f"v{app_manifest().get('versionCode')}" if app_manifest().get("available") else "yo'q (build.ps1 ishlamagan)"))
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        with JOBS_LOCK:
+            for job in JOBS.values():
+                job.cancel_event.set()  # let yt-dlp stop writing partial files
+    finally:
+        server.server_close()
+
+
+def main() -> int:
+    serve()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,97 @@
+plugins {
+    id 'com.android.application'
+    id 'com.chaquo.python'
+}
+
+android {
+    namespace 'com.reel.mobile'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.reel.mobile"
+        minSdk 24
+        targetSdk 34
+        versionCode 20001
+        versionName "2.0"
+        // NOTE: no abiFilters here. abiFilters is a Set, so any list in
+        // defaultConfig would ADD to each flavour's list and make every APK carry
+        // both interpreters. Each flavour defines its own single ABI below.
+    }
+
+    // arm64-v8a = real phones (this is the APK the user installs).
+    // x86_64     = the Windows emulator, so the identical code path can be tested here.
+    flavorDimensions = ['abi']
+    productFlavors {
+        arm64 {
+            dimension 'abi'
+            ndk { abiFilters 'arm64-v8a' }
+        }
+        x64 {
+            dimension 'abi'
+            ndk { abiFilters 'x86_64' }
+        }
+    }
+
+    // The ffmpeg binaries in jniLibs/ and the Termux libraries must exist as real
+    // files on disk: we exec() them. APEX/compressed-into-apk loading is not enough,
+    // and Android refuses exec from the app's own data dir (W^X). nativeLibraryDir is
+    // the one location that is both extracted and executable.
+    packagingOptions {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+
+    // Shared signing key with the thin shell build (same alias + password), so the
+    // on-device APK upgrades an existing Reel install in place — no uninstall.
+    signingConfigs {
+        reel {
+            storeFile file('../keystore/reel-mobile.keystore')
+            storePassword 'reelmobile'
+            keyAlias 'reel'
+            keyPassword 'reelmobile'
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+            minifyEnabled false
+            signingConfig signingConfigs.reel
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.reel
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    aaptOptions {
+        // The web bundle and the python sources must not be mangled/aligned away.
+        noCompress 'py', 'pyc'
+    }
+
+    buildFeatures {
+        // MainActivity reads VERSION_NAME for the UI re-extract stamp and the
+        // bridge version; AGP 8 does not generate BuildConfig unless asked.
+        buildConfig = true
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version '3.14'
+        // The build machine must run the SAME Python minor version as the app and it
+        // must be a FULL install: the Reel-bundled embeddable Python has no venv module,
+        // so Chaquopy could not create its pip environment.
+        buildPython('C:/Python314/python.exe')
+        pip {
+            install('yt-dlp')
+            install('certifi')
+        }
+    }
+}
