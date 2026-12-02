@@ -324,6 +324,9 @@ h1.h1--sm { font-size: 24px; }
 .file-rename:hover { color: var(--text); }
 .file-rename:hover::before { background: color-mix(in srgb, var(--text) 11%, transparent); }
 .file-rename:active::before { background: color-mix(in srgb, var(--text) 17%, transparent); }
+.file-share:hover { color: var(--text); }
+.file-share:hover::before { background: color-mix(in srgb, var(--text) 11%, transparent); }
+.file-share:active::before { background: color-mix(in srgb, var(--text) 17%, transparent); }
   .file-del:hover { color: var(--danger); }
   .file-del:hover::before { background: color-mix(in srgb, var(--danger) 15%, transparent); }
 }
@@ -459,7 +462,7 @@ h1.h1--sm { font-size: 24px; }
 .file-meta { min-width: 0; flex: 1; }
 .file-name { display: block; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-sub { display: block; margin-top: 2px; color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.file-save, .file-del, .file-rename {
+.file-save, .file-del, .file-rename, .file-share {
   position: relative;
   display: grid; place-items: center; width: 40px; height: 44px; flex: none;
   color: var(--text-muted);
@@ -468,16 +471,17 @@ h1.h1--sm { font-size: 24px; }
 /* The plate is a separate box, NOT the button's own background. Painting the
    40x44 tap target itself made the hover read as a tall slab ("hover uzun"),
    because the row is only 62px. The plate hugs the 17px glyph: 34x34. */
-.file-save::before, .file-del::before, .file-rename::before {
+.file-save::before, .file-del::before, .file-rename::before, .file-share::before {
   content: ""; position: absolute; inset: 5px 3px; border-radius: 11px;
   background: transparent;
   transition: background var(--duration-fast) ease;
 }
-.file-save > svg, .file-del > svg, .file-rename > svg { position: relative; }
+.file-save > svg, .file-del > svg, .file-rename > svg, .file-share > svg { position: relative; }
 .file-save > svg { transition: transform var(--duration-fast) var(--ease-out); }
-.file-save:active, .file-del:active, .file-rename:active { transform: scale(0.93); }
+.file-save:active, .file-del:active, .file-rename:active, .file-share:active { transform: scale(0.93); }
 .file-save:active { color: var(--text); }
 .file-rename:active { color: var(--text); }
+.file-share:active { color: var(--text); }
 .file-del:active { color: var(--danger); }
 .file-del:disabled { opacity: 0.4; }
 /* skeleton rows — the library never shows a blank panel while loading */
@@ -1079,7 +1083,7 @@ html[data-local="1"] #server-edit { display: none; }
 .file-check { display: grid; place-items: center; width: 26px; height: 26px; flex: none; margin-left: 2px; border: 2px solid var(--line); border-radius: 50%; color: var(--accent-fg, #fff); }
 .file-row.is-sel .file-check { background: var(--accent); border-color: var(--accent); }
 .file-row.is-sel { background: var(--accent-muted); }
-.file-list.select-mode .file-save, .file-list.select-mode .file-rename, .file-list.select-mode .file-del { display: none; }
+.file-list.select-mode .file-save, .file-list.select-mode .file-rename, .file-list.select-mode .file-del, .file-list.select-mode .file-share { display: none; }
 .sel-bar {
   position: sticky; bottom: 0; display: flex; align-items: center; gap: 10px;
   margin-top: 10px; padding: 10px 14px; border-radius: var(--radius-lg);

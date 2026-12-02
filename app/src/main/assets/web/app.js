@@ -1234,7 +1234,8 @@ function paintFiles(list, files) {
           : '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg>'}</span>` +
         `<span class="file-meta"><span class="file-name">${esc(f.name)}</span>` +
         `<span class="file-sub">${esc((f.extension || "").toUpperCase())} \u00b7 ${fmtBytes(f.size)}${f.dup ? '<span class="dup-tag">takror</span>' : ""}</span></span></button>` +
-        `<button class="file-save" type="button" aria-label="${isLocal() ? "Ochish" : "Telefonga saqlash"}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></button>` +
+        `<button class="file-save" type="button" aria-label="${isLocal() ? "Telefonga saqlash" : "Telefonga saqlash"}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></button>` +
+        `<button class="file-share" type="button" aria-label="Ulashish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="2.4"/><circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="19" r="2.4"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/></svg></button>` +
         `<button class="file-rename" type="button" aria-label="Nomini o‘zgartirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>` +
         `<button class="file-del" type="button" aria-label="O\u2018chirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.5 7V5.6A1.6 1.6 0 0 1 11.1 4h1.8A1.6 1.6 0 0 1 14.5 5.6V7"/><path d="M6.6 7l.8 11a1.9 1.9 0 0 0 1.9 1.7h6a1.9 1.9 0 0 0 1.9-1.7l.8-11"/><path d="M10.3 11v5.4M13.7 11v5.4"/></svg></button>`;
     const src = "/media/" + encodeURIComponent(f.name);
@@ -1264,6 +1265,10 @@ function paintFiles(list, files) {
       a.click();
       setTimeout(() => a.remove(), 1000); // Firefox cancels if removed at once
       toast("\u2193 Telefonga saqlanmoqda\u2026");
+    });
+    row.querySelector(".file-share").addEventListener("click", () => {
+      if (isLocal()) { if (!shareOnDevice(f.name)) toast("✕ Ulab bo'lmadi"); }
+      else { try { navigator.share ? navigator.share({ title: f.name, url: location.origin + src }) : openPlayer(src, f.name, isAudio); } catch { /* cancelled */ } }
     });
     row.querySelector(".file-rename").addEventListener("click", () => openRename(f.name));
     row.querySelector(".file-del").addEventListener("click", () => {
