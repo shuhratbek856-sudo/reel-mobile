@@ -5,7 +5,9 @@ import android.app.Activity;
 import android.app.DownloadManager;
 import android.app.PictureInPictureParams;
 import android.content.Context;
+import android.content.BroadcastReceiver;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Rect;
@@ -98,6 +100,8 @@ public class MainActivity extends Activity {
     private volatile boolean serverReady = false;
     private volatile boolean bootFailed = false;
     private String bootError = "";
+    private long updateDownloadId = -1;
+    private BroadcastReceiver updateReceiver;
 
     /* PiP: the page reports the playing video's rect; we crop the system
        PiP window to exactly that. */
@@ -108,6 +112,17 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+
+        /* When the auto-update APK finishes downloading, open the Android
+           installer ourselves — DownloadManager alone only stores the file, the
+           dialog would never appear on its own. */
+        updateReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context ctx, Intent intent) {
+                long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
+                if (id == updateDownloadId && updateDownloadId != -1) launchInstaller();
+            }
+        };
+        registerReceiver(updateReceiver, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
 
         FrameLayout root = new FrameLayout(this);
         web = new WebView(this);
@@ -510,6 +525,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         /* The server thread dies with the process; nothing to unbind. */
+        if (updateReceiver != null) {
+            try { unregisterReceiver(updateReceiver); } catch (Exception ignored) {}
+            updateReceiver = null;
+        }
         if (web != null) web.destroy();
         super.onDestroy();
     }
@@ -723,10 +742,27 @@ public class MainActivity extends Activity {
             r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
             r.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "reel-update.apk");
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-            dm.enqueue(r);
+            updateDownloadId = dm.enqueue(r);
             toast("Yangi versiya " + versionName + " yuklanmoqda");
         } catch (Exception e) {
             toast("Yangilanish yuklanmadi: " + e.getMessage());
+        }
+    }
+
+    /** Open the system installer for the just-downloaded update APK (content:// URI). */
+    private void launchInstaller() {
+        updateDownloadId = -1;
+        File apk = new File(new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), ""), "reel-update.apk");
+        if (!apk.isFile()) { toast("Yangilanish fayli topilmadi"); return; }
+        try {
+            Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apk);
+            Intent in = new Intent(Intent.ACTION_VIEW);
+            in.setDataAndType(uri, "application/vnd.android.package-archive");
+            in.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(in);
+        } catch (Exception e) {
+            toast("O'rnatib bo'lmadi — Yuklamalar/reel-update.apk ni oching");
         }
     }
 

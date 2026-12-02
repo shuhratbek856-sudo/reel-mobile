@@ -2,6 +2,8 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- Downloads + generated GIF/frames live under getExternalFilesDir(Movies)/Reel -->
     <external-files-path name="reel_downloads" path="Movies/Reel/" />
+    <!-- Auto-update APK lands in getExternalFilesDir(Download)/reel-update.apk -->
+    <external-files-path name="reel_apk" path="Download/" />
     <!-- Fallback: internal files dir (used when external storage is unavailable) -->
     <files-path name="reel_internal" path="reel/" />
 </paths>

@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Only for Android 9 and below: exporting to the public Downloads folder
          needs it there. Modern Android scopes the app's own files. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
