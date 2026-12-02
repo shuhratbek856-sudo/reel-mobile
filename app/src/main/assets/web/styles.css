@@ -809,6 +809,19 @@ select.mini:hover { border-color: var(--text-faint); }
 .picker-row:active { background: var(--panel-soft); }
 @media (hover: hover) and (pointer: fine) { .picker-row:hover { background: var(--panel-soft); } }
 
+/* rename sheet — clean field, no native focus line */
+#rename-form { display: flex; flex-direction: column; gap: 14px; padding: 2px 2px 0; }
+#rename-input {
+  width: 100%; height: 48px; padding: 0 14px;
+  border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--panel-soft); color: var(--text);
+  font: 15px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: -0.01em;
+  transition: border-color var(--duration-base) var(--ease-out), background var(--duration-base) var(--ease-out);
+}
+#rename-input::placeholder { color: var(--text-faint); }
+#rename-input:focus { outline: none; border-color: var(--text-muted); background: var(--surface); }
+#rename-form .video-actions { margin-top: 0; }
+
 /* ---- capture sheet — mini share window + multi-link batch ----------------
    An overlay sheet, never a page: it must read as "a small thing on top",
    because the user wants to jump straight back to the app they shared from. */
@@ -1042,3 +1055,35 @@ html[data-local="1"] #server-edit { display: none; }
 .meter > i { display: block; height: 100%; background: var(--accent); border-radius: var(--radius-full); transition: width var(--duration-slow) var(--ease-out); }
 .meter-cap { font-size: 11px; color: var(--text-muted); margin-top: 6px; }
 .dup-tag { font-size: 10px; color: var(--danger); font-weight: 600; margin-left: 6px; }
+
+/* ---------- library tools (v3.1) ---------- */
+.lib-tools { display: flex; align-items: center; gap: 8px; margin: 4px 0 12px; }
+.lib-search {
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
+  height: 40px; padding: 0 12px; border: 1px solid var(--line);
+  border-radius: var(--radius-full); background: var(--panel-soft); color: var(--text-muted);
+  transition: border-color var(--duration-base) var(--ease-out);
+}
+.lib-search:focus-within { border-color: var(--text-muted); }
+.lib-search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--text); font: 14px/1 "Segoe UI", system-ui, sans-serif; }
+.lib-search input:focus { outline: none; }
+.lib-search input::placeholder { color: var(--text-faint); }
+.lib-tool-btn {
+  display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px;
+  border: 1px solid var(--line); border-radius: var(--radius-full);
+  background: var(--panel-soft); color: var(--text-muted); font-size: 13px; font-weight: 600; cursor: pointer;
+  transition: color var(--duration-fast) ease, background var(--duration-fast) ease, border-color var(--duration-fast) ease;
+}
+.lib-tool-btn span { font-variant-numeric: tabular-nums; }
+.lib-tool-btn[aria-pressed="true"] { color: var(--accent-fg, #fff); background: var(--accent); border-color: var(--accent); }
+.file-check { display: grid; place-items: center; width: 26px; height: 26px; flex: none; margin-left: 2px; border: 2px solid var(--line); border-radius: 50%; color: var(--accent-fg, #fff); }
+.file-row.is-sel .file-check { background: var(--accent); border-color: var(--accent); }
+.file-row.is-sel { background: var(--accent-muted); }
+.file-list.select-mode .file-save, .file-list.select-mode .file-rename, .file-list.select-mode .file-del { display: none; }
+.sel-bar {
+  position: sticky; bottom: 0; display: flex; align-items: center; gap: 10px;
+  margin-top: 10px; padding: 10px 14px; border-radius: var(--radius-lg);
+  background: var(--surface); box-shadow: var(--shadow-md, 0 6px 20px rgba(0,0,0,.16));
+}
+.sel-bar[hidden] { display: none; }
+.sel-bar span { flex: 1; font-size: 13px; font-weight: 600; color: var(--text-muted); }

@@ -381,7 +381,7 @@ function renderVideo() {
   grid.textContent = "";
   agrid.textContent = "";
   // fresh probe → clear last download's extra options so nothing leaks
-  ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264"].forEach((id) => { const el = $(id); if (el) el.checked = false; });
+  ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264", "opt-loud"].forEach((id) => { const el = $(id); if (el) el.checked = false; });
   const bc = $("brate-chips");
   if (bc) bc.querySelectorAll(".brate").forEach((x) => x.classList.toggle("is-on", x.dataset.br === "256"));
   paintVoptBadge();
@@ -445,12 +445,13 @@ function buildOpts() {
   if ($("opt-thumb") && $("opt-thumb").checked) o.embed_thumb = true;
   if ($("opt-sponsor") && $("opt-sponsor").checked) o.sponsorblock = ["sponsor", "intro", "outro"];
   if ($("opt-h264") && $("opt-h264").checked) o.prefer_h264 = true;
+  if ($("opt-loud") && $("opt-loud").checked) o.loudnorm = true;
   const br = document.querySelector("#brate-chips .brate.is-on");
   if (br && ["mp3", "m4a"].includes(state.preset)) o.audio_bitrate = br.dataset.br;
   return o;
 }
 function paintVoptBadge() {
-  const n = ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264"].filter((id) => {
+  const n = ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264", "opt-loud"].filter((id) => {
     const el = $(id); return el && el.checked;
   }).length;
   const badge = $("vopt-badge");
@@ -473,7 +474,7 @@ function closeVOptions() {
   tog.addEventListener("click", openVOptions);
   const done = $("vopt-done");
   if (done) done.addEventListener("click", closeVOptions);
-  ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264"].forEach((id) => {
+  ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264", "opt-loud"].forEach((id) => {
     const el = $(id);
     if (el) el.addEventListener("change", paintVoptBadge);
   });
@@ -1148,23 +1149,40 @@ function askClose() {
       memory after it is gone. */
 function paintFiles(list, files) {
   const isAudio = state.libKind === "audio";
+  // v3.1: search filter + sort + multi-select
+  const q = (state.libQuery || "").trim().toLowerCase();
+  let shown = q ? files.filter((f) => f.name.toLowerCase().includes(q)) : files.slice();
+  const sort = state.libSort || "date";
+  shown.sort((a, b) =>
+    sort === "size" ? b.size - a.size :
+    sort === "name" ? a.name.localeCompare(b.name) :
+    b.modifiedAt - a.modifiedAt);
+  const sel = state.selected || (state.selected = new Set());
+  const selectMode = !!state.selectMode;
   list.textContent = "";
-  for (const f of files) {
+  for (const f of shown) {
     const row = document.createElement("div");
     row.className = "file-row";
+    if (selectMode && sel.has(f.name)) row.classList.add("is-sel");
     row.innerHTML =
+        (selectMode ? `<span class="file-check" aria-hidden="true">${sel.has(f.name) ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>' : ""}</span>` : "") +
         `<button class="file-main" type="button"><span class="file-ic">${isAudio
           ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>'
           : '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg>'}</span>` +
         `<span class="file-meta"><span class="file-name">${esc(f.name)}</span>` +
         `<span class="file-sub">${esc((f.extension || "").toUpperCase())} \u00b7 ${fmtBytes(f.size)}${f.dup ? '<span class="dup-tag">takror</span>' : ""}</span></span></button>` +
         `<button class="file-save" type="button" aria-label="${isLocal() ? "Ochish" : "Telefonga saqlash"}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></button>` +
-        `<button class="file-rename" type="button" aria-label="Nomini o‘zgartirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9a2.1 2.1 0 0 0-3-3L5 17v3Z"/><path d="M13.5 6.5 17.5 10.5"/></svg></button>` +
+        `<button class="file-rename" type="button" aria-label="Nomini o‘zgartirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>` +
         `<button class="file-del" type="button" aria-label="O\u2018chirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.5 7V5.6A1.6 1.6 0 0 1 11.1 4h1.8A1.6 1.6 0 0 1 14.5 5.6V7"/><path d="M6.6 7l.8 11a1.9 1.9 0 0 0 1.9 1.7h6a1.9 1.9 0 0 0 1.9-1.7l.8-11"/><path d="M10.3 11v5.4M13.7 11v5.4"/></svg></button>`;
     const src = "/media/" + encodeURIComponent(f.name);
-    row.querySelector(".file-main").addEventListener("click", () =>
-      openPlayer(src, f.name, isAudio)
-    );
+    row.querySelector(".file-main").addEventListener("click", () => {
+      if (selectMode) { toggleSelect(f.name, row); return; }
+      openPlayer(src, f.name, isAudio);
+    });
+    if (selectMode) row.addEventListener("click", (e) => {
+      if (e.target.closest(".file-main")) return; // handled above
+      toggleSelect(f.name, row);
+    });
     row.querySelector(".file-save").addEventListener("click", () => {
       /* on-device the file already lives here: the action opens it (share to
          another app when the shell offers it, otherwise the in-app player).
@@ -1211,9 +1229,67 @@ function paintFiles(list, files) {
     });
     list.appendChild(row);
   }
-  $("lib-count").textContent = String(files.length);
-  $("lib-empty").hidden = files.length > 0;
+  list.classList.toggle("select-mode", selectMode);
+  $("lib-count").textContent = String(shown.length);
+  $("lib-empty").hidden = shown.length > 0;
 }
+
+/* ---------- library tools (v3.1): search / sort / multi-select ---------- */
+function toggleSelect(name, row) {
+  const sel = state.selected;
+  if (sel.has(name)) sel.delete(name); else sel.add(name);
+  row.classList.toggle("is-sel", sel.has(name));
+  const chk = row.querySelector(".file-check");
+  if (chk) chk.innerHTML = sel.has(name) ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>' : "";
+  updateSelBar();
+}
+function updateSelBar() {
+  const n = state.selected ? state.selected.size : 0;
+  $("sel-count").textContent = n + " tanlangan";
+  $("sel-del").disabled = n === 0;
+}
+function setSelectMode(on) {
+  state.selectMode = on;
+  state.selected = on ? new Set() : null;
+  $("lib-select").setAttribute("aria-pressed", String(on));
+  $("sel-bar").hidden = !on;
+  const kind = state.libKind;
+  if (state.libCache[kind]) paintFiles($("file-list"), state.libCache[kind]);
+  if (on) updateSelBar();
+}
+$("lib-query").addEventListener("input", (e) => {
+  state.libQuery = e.target.value;
+  const kind = state.libKind;
+  if (state.libCache[kind]) paintFiles($("file-list"), state.libCache[kind]);
+});
+$("lib-sort").addEventListener("click", () => {
+  const order = ["date", "size", "name"];
+  const labels = { date: "Sana", size: "Hajm", name: "Nom" };
+  state.libSort = order[(order.indexOf(state.libSort || "date") + 1) % order.length];
+  $("lib-sort-label").textContent = labels[state.libSort];
+  const kind = state.libKind;
+  if (state.libCache[kind]) paintFiles($("file-list"), state.libCache[kind]);
+});
+$("lib-select").addEventListener("click", () => setSelectMode(!state.selectMode));
+$("sel-cancel").addEventListener("click", () => setSelectMode(false));
+$("sel-del").addEventListener("click", () => {
+  const names = state.selected ? [...state.selected] : [];
+  if (!names.length) return;
+  askConfirm({
+    title: names.length + " fayl o‘chirilsinmi?",
+    name: names.length + " element",
+    meta: isLocal() ? "Fayllar telefon korzinkasiga ko‘chiriladi." : "Fayllar server korzinkasiga ko‘chiriladi.",
+    yes: "O‘chirish",
+    onYes: async () => {
+      let ok = 0;
+      for (const nm of names) { try { await api.post("/api/delete", { file: nm }); ok++; } catch { /* skip */ } }
+      state.libCache = { video: null, audio: null };
+      setSelectMode(false);
+      loadLibrary();
+      toast("\u2713 " + ok + " fayl o‘chirildi");
+    },
+  });
+});
 
 async function loadLibrary() {
   const list = $("file-list");
@@ -1341,6 +1417,8 @@ function pSync() {
   $("c-play").classList.toggle("is-playing", playing);
   $("c-play").setAttribute("aria-label", playing ? "Pauza" : "Ijro");
   $("c-vol").classList.toggle("is-muted", el.muted || el.volume === 0);
+  // A–B loop: once both points are set, wrap back to A when reaching B
+  if (P.ab && P.ab.b != null && el.currentTime >= P.ab.b) el.currentTime = P.ab.a;
   pTime();
   reportVideoState();
 }
@@ -1567,6 +1645,7 @@ function openPlayer(src, name, isAudio) {
   if (docPipActive()) { reclaimVideo(); closeDocPip(); }
   P.pipOnly = false;
   P.isAudio = isAudio; P.src = src; P.name = name;
+  P.ab = null;
   $("player-name").textContent = name;
   const v = $("video-el"), a = $("audio-el"), fb = $("player-fallback");
   $("stage").classList.toggle("audio", isAudio);
@@ -1677,6 +1756,34 @@ $("pm-pip").addEventListener("click", () => {
   if (tier === "shell") { reportVideoState(); try { ReelBridge.enterPip(); } catch { /* no PiP */ } return; }
   if (tier === "document") { openDocPip(v).catch(() => toast("PiP oynasi ochilmadi")); return; }
   if (tier === "video") v.requestPictureInPicture().catch(() => {});
+});
+
+/* ---------- v3.1 media ops: frame, gif, A-B loop ---------- */
+$("pm-frame").addEventListener("click", async () => {
+  closeMenu();
+  if (!P.name || !P.el) return;
+  toast("↓ Kadr olinmoqda…");
+  try {
+    const r = await api.post("/api/frame", { file: P.name, time: Math.floor(P.el.currentTime || 0) });
+    if (r.ok) { if (!shareOnDevice(r.name)) toast("✓ Kadr saqlandi: " + r.name); }
+  } catch (ex) { toast("✕ " + ex.message); }
+});
+$("pm-gif").addEventListener("click", async () => {
+  closeMenu();
+  if (!P.name || !P.el) return;
+  toast("↓ GIF yasilmoqda…");
+  try {
+    const r = await api.post("/api/gif", { file: P.name, start: Math.max(0, Math.floor((P.el.currentTime || 0) - 2)), dur: 5 });
+    if (r.ok) { if (!shareOnDevice(r.name)) toast("✓ GIF tayyor: " + r.name); }
+  } catch (ex) { toast("✕ " + ex.message); }
+});
+function abReset() { P.ab = null; const b = $("pm-ab"); if (b) { b.setAttribute("aria-pressed", "false"); } }
+$("pm-ab").addEventListener("click", () => {
+  closeMenu();
+  if (!P.el) return;
+  if (!P.ab) { P.ab = { a: P.el.currentTime, b: null }; $("pm-ab").setAttribute("aria-pressed", "true"); toast("A belgilandi — endi B nuqtasiga oling"); }
+  else if (P.ab.b == null) { P.ab.b = P.el.currentTime; if (P.ab.b <= P.ab.a) { const t = P.ab.a; P.ab.a = P.ab.b; P.ab.b = t; } toast("● A–B takror yoqilgan"); }
+  else { abReset(); toast("○ A–B takror o'chirildi"); }
 });
 /* keep the APK's PiP crop honest when the layout moves under a playing video */
 let pipRaf = 0;

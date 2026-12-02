@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -128,6 +129,27 @@ def ffmpeg_opts() -> dict:
     if bundled.is_file():
         opts["ffmpeg_location"] = str(bundled.parent)
     return opts
+
+
+def ffmpeg_bin(name: str = "ffmpeg") -> str:
+    """Absolute path (or bare name) of ffmpeg/ffprobe for direct subprocess use."""
+    env_dir = os.environ.get("REEL_FFMPEG_DIR", "").strip()
+    exe = name + (".exe" if os.name == "nt" else "")
+    if env_dir and (Path(env_dir) / exe).is_file():
+        return str(Path(env_dir) / exe)
+    bundled = REEL_RESOURCES / "ffmpeg" / exe
+    if bundled.is_file():
+        return str(bundled)
+    return name  # rely on PATH
+
+
+def run_ffmpeg(args: list[str], timeout: int = 120) -> tuple[int, str]:
+    try:
+        cp = subprocess.run([ffmpeg_bin(), "-hide_banner", "-loglevel", "error", *args],
+                            capture_output=True, text=True, timeout=timeout)
+        return cp.returncode, (cp.stderr or "")[:300]
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return 1, str(exc)[:300]
 
 
 def is_public_http_url(url: str) -> bool:
@@ -267,6 +289,8 @@ def sanitize_opts(body: dict) -> dict:
         out["format"] = fmt
     if o.get("prefer_h264"):
         out["prefer_h264"] = True
+    if o.get("loudnorm"):
+        out["loudnorm"] = True
     if o.get("embed_thumb"):
         out["embed_thumb"] = True
     if isinstance(o.get("sub_langs"), list):
@@ -374,6 +398,8 @@ def _run_download(job: Job) -> None:
             job.title = result.title or ""
             job.filepath = result.filepath or ""
             job.percent = 100.0
+            if job.opts.get("loudnorm") and job.filepath:
+                _apply_loudnorm(job)
         else:
             job.status = "error"
             job.error = result.error or "noma'lum xatolik"
@@ -477,6 +503,35 @@ def list_files(ext_set: set[str]) -> list[dict]:
     for f in files:
         f["dup"] = seen[(f["size"], f["extension"])] > 1
     return files[:LIST_LIMIT]
+
+
+def _apply_loudnorm(job: "Job") -> None:
+    """EBU R128 loudness pass on the finished file. Container-aware and best-effort:
+    unsupported containers are left untouched (never fail an otherwise-good download)."""
+    src = Path(job.filepath)
+    if not src.is_file():
+        return
+    ext = src.suffix.lower()
+    audio_codec = {".mp3": "libmp3lame", ".m4a": "aac", ".aac": "aac",
+                   ".mp4": "aac", ".mov": "aac"}.get(ext)
+    if not audio_codec:
+        return  # mkv/webm/flac... skip rather than risk a bad re-mux
+    tmp = src.with_name(src.stem + ".ln" + src.suffix)
+    args = ["-y", "-i", str(src), "-af", "loudnorm=I=-16:TP=-1.5:LRA=11"]
+    if ext in {".mp4", ".m4a", ".mov"}:
+        args += ["-c:v", "copy"]
+    args += ["-c:a", audio_codec, "-b:a", "192k", str(tmp)]
+    rc, _err = run_ffmpeg(args, timeout=300)
+    if rc == 0 and tmp.is_file():
+        try:
+            tmp.replace(src)
+        except OSError:
+            shutil.move(str(tmp), str(src))
+    else:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
 
 
 def resolve_media(name: str) -> Path | None:
@@ -732,6 +787,38 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError as exc:
                     return self._json({"error": str(exc)[:200]}, 500)
                 return self._json({"ok": True, "name": dest.name})
+            if path in ("/api/gif", "/api/frame"):
+                src = resolve_media(str(body.get("file", "")))
+                if src is None:
+                    return self._json({"error": "Fayl topilmadi"}, 404)
+                stamp = int(time.time() * 1000) % 100000000
+                if path == "/api/gif":
+                    try:
+                        start = max(0.0, float(body.get("start", 0) or 0))
+                        dur = min(15.0, max(1.0, float(body.get("dur", 5) or 5)))
+                    except (TypeError, ValueError):
+                        return self._json({"error": "start/dur son bo'lishi kerak"}, 400)
+                    out = DOWNLOAD_DIR / f"{src.stem[:60]}_gif{stamp}.gif"
+                    vf = ("fps=12,scale=480:-1:flags=lanczos,split[s0][s1];"
+                          "[s0]palettegen[p];[s1][p]paletteuse")
+                    rc, err = run_ffmpeg(["-y", "-ss", str(start), "-t", str(dur), "-i", str(src),
+                                          "-vf", vf, "-loop", "0", str(out)], timeout=180)
+                else:
+                    try:
+                        at = max(0.0, float(body.get("time", 0) or 0))
+                    except (TypeError, ValueError):
+                        return self._json({"error": "time son bo'lishi kerak"}, 400)
+                    out = DOWNLOAD_DIR / f"{src.stem[:60]}_frame{stamp}.jpg"
+                    rc, err = run_ffmpeg(["-y", "-ss", str(at), "-i", str(src),
+                                          "-frames:v", "1", "-q:v", "2", str(out)], timeout=60)
+                if rc != 0 or not out.is_file():
+                    try:
+                        out.unlink()
+                    except OSError:
+                        pass
+                    return self._json({"error": err or "ffmpeg xato"}, 500)
+                return self._json({"ok": True, "name": out.name,
+                                   "src": "/media/" + quote(out.name)})
             return self._json({"error": "not found"}, 404)
         except Exception as exc:  # noqa: BLE001
             return self._json({"error": str(exc)[:300]}, 500)

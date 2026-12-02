@@ -145,7 +145,20 @@
               <button id="seg-audio" aria-pressed="false">Audio</button>
             </span>
           </div>
+          <div class="lib-tools">
+            <div class="lib-search">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg>
+              <input id="lib-query" type="text" inputmode="search" enterkeyhint="search" placeholder="Qidirish" aria-label="Kutubxonada qidirish" />
+            </div>
+            <button class="lib-tool-btn" id="lib-sort" type="button" aria-label="Saralash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M6 12h12M10 18h4"/></svg><span id="lib-sort-label">Sana</span></button>
+            <button class="lib-tool-btn" id="lib-select" type="button" aria-pressed="false" aria-label="Ko'p tanlash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></button>
+          </div>
           <div class="file-list" id="file-list"></div>
+          <div class="sel-bar" id="sel-bar" hidden>
+            <span id="sel-count">0 tanlangan</span>
+            <button class="btn btn--danger-ghost btn--mini" id="sel-del" type="button">O‘chirish</button>
+            <button class="btn btn--secondary btn--mini" id="sel-cancel" type="button">Bekor</button>
+          </div>
           <div class="empty" id="lib-empty" hidden>
             <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7c0-1.7 1.3-3 3-3h4l2 3h4c1.7 0 3 1.3 3 3v7c0 1.7-1.3 3-3 3H7c-1.7 0-3-1.3-3-3Z"/></svg>
             <h3>Hozircha bo‘sh</h3>
@@ -264,6 +277,7 @@
           <label class="vopt-row"><span>Muqova</span><small>thumbnail fayl ichiga</small><input type="checkbox" id="opt-thumb"></label>
           <label class="vopt-row"><span>SponsorBlock</span><small>reklama bo'lagini kesish</small><input type="checkbox" id="opt-sponsor"></label>
           <label class="vopt-row"><span>H.264</span><small>eski telefonlar uchun</small><input type="checkbox" id="opt-h264"></label>
+          <label class="vopt-row"><span>Balans ovoz</span><small>ovoz balandligini tekislaydi</small><input type="checkbox" id="opt-loud"></label>
           <div class="vopt-row vopt-select" id="opt-brate-row" hidden>
             <span>Audio sifati</span>
             <div class="brate-chips" id="brate-chips">
@@ -382,6 +396,20 @@
             <button class="pmenu-item" id="pm-pip" role="menuitem" type="button">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="6" rx="1"/></svg>
               <span>Kartinka karta ichida</span>
+            </button>
+            <div class="pmenu-sep"></div>
+            <span class="pmenu-label" style="padding:0 14px 4px">Media</span>
+            <button class="pmenu-item" id="pm-frame" role="menuitem" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5h3M20 8V5h-3M4 16v3h3M20 16v3h-3"/><circle cx="12" cy="12" r="3.2"/></svg>
+              <span>Kadrni saqlash</span>
+            </button>
+            <button class="pmenu-item" id="pm-gif" role="menuitem" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10v4M11 10h2M15 10h2m-2 2h-2m4 2h-2"/></svg>
+              <span>GIF yasash</span>
+            </button>
+            <button class="pmenu-item" id="pm-ab" role="menuitem" type="button" aria-pressed="false">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+              <span>A–B takror</span>
             </button>
           </div>
         </div>
