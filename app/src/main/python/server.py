@@ -31,6 +31,7 @@ import threading
 import time
 import urllib.request
 import uuid
+import zipfile
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -381,6 +382,9 @@ def _run_download(job: Job) -> None:
         # Per-job temp dir: videodl's shared .partials cleanup would otherwise
         # delete in-flight fragments of other concurrent jobs on any error.
         settings = current_settings()
+        # Import locally so an engine hot-update (sys.path override) is picked up.
+        from videodl.engine import DownloadEngine
+        from videodl.models import DownloadRequest
         engine = DownloadEngine(settings, progress_callback=_progress_hook(job))
         request = DownloadRequest(
             url=job.url, preset=job.preset, dest=str(DOWNLOAD_DIR),
@@ -453,6 +457,7 @@ def probe_payload(url: str) -> dict:
     hit = PROBE_CACHE.get(url)
     if hit and time.time() - hit[0] < 300:
         return hit[1]
+    from videodl.engine import DownloadEngine  # local: honours engine hot-update
     probe = DownloadEngine(current_settings()).probe(url)
     heights = [h for h in (probe.available_heights or []) if presets.has_preset(str(h))]
     payload = {
@@ -631,6 +636,99 @@ def app_manifest() -> dict:
     return out
 
 
+# ---- v3.5 yt-dlp hot-update -------------------------------------------------
+# Sites (YouTube/Instagram...) break their extractors constantly. yt-dlp is pure
+# Python, so instead of shipping a new 60 MB APK every week we can pull the newest
+# wheel from PyPI into a writable dir and shadow the bundled copy on sys.path.
+YTDLP_EXT = DATA / "ytdlp_ext"
+PYPI_JSON = "https://pypi.org/pypi/yt-dlp/json"
+
+
+def engine_version() -> str:
+    try:
+        import yt_dlp
+        return getattr(getattr(yt_dlp, "version", None), "__version__", "?")
+    except Exception:  # noqa: BLE001
+        return "?"
+
+
+def _pypi_latest() -> tuple[str, str]:
+    req = urllib.request.Request(PYPI_JSON, headers={"User-Agent": "Reel-Mobile"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        info = json.loads(r.read().decode("utf-8", "replace"))
+    version = info["info"]["version"]
+    url = ""
+    for f in info.get("urls", []):
+        if f.get("packagetype") == "bdist_wheel" and "py3" in f.get("filename", ""):
+            url = f["url"]; break
+    if not url:  # fall back to source dist is useless here; require a wheel
+        raise RuntimeError("wheel topilmadi")
+    return version, url
+
+
+def update_engine() -> dict:
+    """Download the latest yt-dlp wheel, extract it, and make it shadow the
+    bundled copy. Returns {ok, from, to, error?}."""
+    import sys as _sys
+    import shutil as _sh
+    import importlib as _il
+    cur = engine_version()
+    try:
+        latest, url = _pypi_latest()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "from": cur, "error": "pypi: " + str(e)[:160]}
+    tmp = DATA / "ytdlp_new.whl"
+    try:
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Reel-Mobile"}), timeout=120) as r:
+            with open(tmp, "wb") as fh:
+                shutil.copyfileobj(r, fh)
+        staging = DATA / "ytdlp_staging"
+        if staging.exists():
+            _sh.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(tmp) as z:
+            names = [n for n in z.namelist() if n.startswith("yt_dlp/")]
+            if not names:
+                return {"ok": False, "from": cur, "error": "wheel ichida yt_dlp yo'q"}
+            z.extractall(staging)
+        if YTDLP_EXT.exists():
+            _sh.rmtree(YTDLP_EXT, ignore_errors=True)
+        YTDLP_EXT.mkdir(parents=True, exist_ok=True)
+        _sh.move(str(staging / "yt_dlp"), str(YTDLP_EXT / "yt_dlp"))
+        _sh.rmtree(staging, ignore_errors=True)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "from": cur, "error": str(e)[:160]}
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+    # Shadow the bundled copy and drop cached modules so the next import is fresh.
+    if str(YTDLP_EXT) not in _sys.path:
+        _sys.path.insert(0, str(YTDLP_EXT))
+    for mod in [m for m in list(_sys.modules) if m == "yt_dlp" or m.startswith("yt_dlp.")
+                or m == "videodl" or m.startswith("videodl.")]:
+        _sys.modules.pop(mod, None)
+    try:
+        new = engine_version()
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "from": cur, "error": "import: " + str(e)[:160]}
+    return {"ok": True, "from": cur, "to": new, "latest": latest}
+
+
+def engine_status() -> dict:
+    cur = engine_version()
+    latest = ""
+    try:
+        latest, _ = _pypi_latest()
+    except Exception:  # noqa: BLE001
+        latest = ""
+    return {"current": cur, "latest": latest,
+            "updateAvailable": bool(latest) and latest != cur,
+            "override": YTDLP_EXT.is_dir() and (YTDLP_EXT / "yt_dlp").is_dir()}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ReelMobile/1.0"
     protocol_version = "HTTP/1.1"  # keep-alive: every poll/seek reuses the socket
@@ -787,6 +885,8 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError as exc:
                     return self._json({"error": str(exc)[:200]}, 500)
                 return self._json({"ok": True, "name": dest.name})
+            if path == "/api/engine/update":
+                return self._json(update_engine())
             if path in ("/api/gif", "/api/frame"):
                 src = resolve_media(str(body.get("file", "")))
                 if src is None:
@@ -843,6 +943,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/app":
             # the Android shell asks only this, and only on start/resume
             return self._json(app_manifest())
+        if path == "/api/engine":
+            return self._json(engine_status())
         if path == "/api/progress":
             job_id = parse_qs(urlsplit(self.path).query).get("job", [""])[0]
             with JOBS_LOCK:

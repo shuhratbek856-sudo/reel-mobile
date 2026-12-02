@@ -607,6 +607,7 @@ function setStep(active) {
 /* Self-rescheduling poll: a slow response can never overlap the next one. */
 function startPolling() {
   const gen = ++state.pollGen;
+  try { if (window.ReelBridge && ReelBridge.startKeepAlive) ReelBridge.startKeepAlive(); } catch { /* no service */ }
   const tick = async () => {
     if (gen !== state.pollGen) return;
     let s = null;
@@ -646,15 +647,18 @@ function startPolling() {
         ? "oldingi fayl tugagach boshlanadi"
         : "server band — navbat kelgach boshlanadi";
     } else if (s.status === "downloading") {
-      $("status-title").textContent = "Yuklanmoqda";
+      const known = s.percent != null;
+      $("status-title").textContent = known ? "Yuklanmoqda" : "Tayyorlanmoqda…";
       setStep("download");
-      setRing(s.percent);
-      state.jobPct = s.percent == null ? null : Math.round(s.percent);
+      setRing(known ? s.percent : 0);
+      state.jobPct = known ? Math.round(s.percent) : 0;
       updateTabActivity();
-      $("status-detail").textContent =
-        (s.total ? `${fmtBytes(s.downloaded)} / ${fmtBytes(s.total)}` : fmtBytes(s.downloaded)) +
-        (s.speed ? ` · ${fmtBytes(s.speed)}/s` : "") +
-        (s.eta != null ? ` · ~${fmtDur(s.eta)}` : "");
+      try { if (window.ReelBridge && ReelBridge.keepAliveProgress) ReelBridge.keepAliveProgress(known ? ("Yuklanmoqda " + Math.round(s.percent) + "%") : "Tayyorlanmoqda…", known ? Math.round(s.percent) : 0); } catch { /* no service */ }
+      $("status-detail").textContent = known
+        ? (s.total ? `${fmtBytes(s.downloaded)} / ${fmtBytes(s.total)}` : fmtBytes(s.downloaded)) +
+          (s.speed ? ` · ${fmtBytes(s.speed)}/s` : "") +
+          (s.eta != null ? ` · ~${fmtDur(s.eta)}` : "")
+        : "havola tahlil qilinmoqda…";
     } else if (s.status === "processing") {
       $("status-title").textContent = "Birlashtirilmoqda";
       setStep("merge");
@@ -704,6 +708,7 @@ function finishJob() {
   state.job = null;
   state.jobPct = null;
   store.remove("rm.job");
+  try { if (window.ReelBridge && ReelBridge.stopKeepAlive) ReelBridge.stopKeepAlive(); } catch { /* no service */ }
   paintJobs();
   updateTabActivity();
   if (updateQueued) offerUpdate();
@@ -1992,9 +1997,33 @@ async function renderVersion() {
     detail.textContent = "Brauzer rejimi — qobiq (APK) ishlatilmayapti";
   } else {
     badge.textContent = "?";
-    detail.textContent = "Server bilan aloqa yo‘q";
+    detail.textContent = "Server bilan aloqa yo'q";
   }
 }
+
+/* engine (yt-dlp) status + hot-update wiring (v3.5) */
+async function renderEngine() {
+  const info = $("engine-info"), btn = $("engine-update");
+  if (!info) return;
+  let st = null;
+  try { st = await api.get("/api/engine"); } catch { info.textContent = "— (oflayn)"; return; }
+  let txt = "yt-dlp " + st.current;
+  if (st.override) txt += " (yangilangan)";
+  if (st.updateAvailable && st.latest) txt += ` · yangisi ${st.latest} mavjud`;
+  info.textContent = txt;
+  if (btn) btn.disabled = !st.updateAvailable;
+}
+if ($("engine-update")) $("engine-update").addEventListener("click", async () => {
+  const btn = $("engine-update");
+  btn.disabled = true; btn.textContent = "Yangilanmoqda…";
+  try {
+    const r = await api.post("/api/engine/update", {});
+    if (r.ok) toast(r.to ? ("✓ Dvigatel " + r.to + " ga yangilandi") : "✓ Dvigatel yangilandi");
+    else toast("✕ " + (r.error || "muvaffaqiyatsiz"));
+  } catch (ex) { toast("✕ " + ex.message); }
+  btn.textContent = "Dvigatelni yangilash";
+  renderEngine();
+});
 $("ver-check").addEventListener("click", async () => {
   if (window.ReelBridge && ReelBridge.checkUpdate) {
     ReelBridge.checkUpdate();
@@ -2054,6 +2083,7 @@ async function renderSettings() {
       .filter((p) => p.kind !== "audio")
       .map((p) => ({ key: p.key, label: p.label, desc: p.description || "" }));
   }
+  renderEngine();
   renderPickerButton();
 }
 function openPicker() {

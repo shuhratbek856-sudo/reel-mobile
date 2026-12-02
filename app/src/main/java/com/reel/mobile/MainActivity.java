@@ -20,6 +20,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.util.Log;
 import android.util.Rational;
 import android.view.Gravity;
 import android.view.View;
@@ -693,12 +694,14 @@ public class MainActivity extends Activity {
                 String[] info = null;
                 try {
                     String repo = repoSlug();
+                    Log.i("reel-update", "check repo=" + repo + " installed=" + installedVersionCode());
                     if (repo != null) {
                         info = newerFrom("https://github.com/" + repo
                             + "/releases/latest/download/app.json", null);
                     }
-                } catch (Exception ignored) {
-                    /* no repo configured yet, or no network: stay on this build */
+                    Log.i("reel-update", "newerFrom -> " + (info == null ? "no update" : (info[1] + " code? dl=" + info[0])));
+                } catch (Exception e) {
+                    Log.w("reel-update", "check failed: " + e);
                 }
                 final String[] result = info;
                 runOnUiThread(new Runnable() {
@@ -746,6 +749,7 @@ public class MainActivity extends Activity {
 
     private void offerInstall(final String apkUrl, final String versionName, String sha256) {
         expectedApkSha256 = sha256 == null ? "" : sha256.trim().toLowerCase();
+        Log.i("reel-update", "offerInstall dl=" + apkUrl + " sha=" + expectedApkSha256);
         toast("Yangi versiya " + versionName + " yuklanmoqda");
         new Thread(new Runnable() {
             @Override public void run() {
@@ -755,6 +759,7 @@ public class MainActivity extends Activity {
                     c.setInstanceFollowRedirects(true);
                     c.setRequestProperty("User-Agent", "Reel-Mobile");
                     long total = c.getContentLengthLong();
+                    Log.i("reel-update", "http " + c.getResponseCode() + " len=" + total);
                     InputStream in = c.getInputStream();
                     OutputStream os = new FileOutputStream(out);
                     byte[] buf = new byte[1 << 16];
@@ -799,6 +804,7 @@ public class MainActivity extends Activity {
     /** Open the system installer for the just-downloaded update APK (content:// URI). */
     private void launchInstaller() {
         File apk = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "reel-update.apk");
+        Log.i("reel-update", "launchInstaller exists=" + apk.isFile() + " size=" + apk.length());
         if (!apk.isFile()) { toast("Yangilanish fayli topilmadi"); return; }
         // Integrity pin: when app.json carries a sha256, refuse a mismatched APK.
         if (expectedApkSha256 != null && expectedApkSha256.length() == 64) {
@@ -887,6 +893,20 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return "";
             }
+        }
+
+        /* ---- background keep-alive (v3.5) ---- */
+        @JavascriptInterface
+        public void startKeepAlive() {
+            try { KeepAliveService.begin(MainActivity.this); } catch (Exception ignored) {}
+        }
+        @JavascriptInterface
+        public void stopKeepAlive() {
+            try { KeepAliveService.end(MainActivity.this); } catch (Exception ignored) {}
+        }
+        @JavascriptInterface
+        public void keepAliveProgress(final String title, int pct) {
+            try { KeepAliveService.progress(MainActivity.this, title, pct); } catch (Exception ignored) {}
         }
 
         @JavascriptInterface
