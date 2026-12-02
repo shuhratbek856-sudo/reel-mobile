@@ -139,6 +139,8 @@ function show(view) {
 }
 function setTab(tab) {
   state.tab = tab;
+  buzz(6);
+  if (tab === "home") setTimeout(checkClipboard, 250);
   document.querySelectorAll(".tab").forEach((t) =>
     t.setAttribute("aria-current", t.dataset.tab === tab ? "page" : "false")
   );
@@ -214,7 +216,10 @@ function updateTabActivity() {
 
 /* ---------- theme — default LIGHT; dark only after an explicit choice ---------- */
 function applyTheme() {
-  const dark = store.get("rm.theme") === "dark";
+  // explicit user choice wins; otherwise follow the system (auto dark/light)
+  const pref = store.get("rm.theme");
+  const dark = pref ? pref === "dark"
+    : (window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
   $("meta-theme").content = dark ? "#0c0d11" : "#f3f3f6";
   $("sw-dark").setAttribute("aria-checked", String(dark));
@@ -228,6 +233,7 @@ function applyTheme() {
 }
 function setTheme(dark) {
   store.set("rm.theme", dark ? "dark" : "light");
+  buzz(6);
   applyTheme();
 }
 $("theme").addEventListener("click", () =>
@@ -236,6 +242,38 @@ $("theme").addEventListener("click", () =>
 $("sw-dark").addEventListener("click", () =>
   setTheme(document.documentElement.dataset.theme !== "dark")
 );
+/* follow the system until the user picks one explicitly */
+try {
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change",
+    () => { if (!store.get("rm.theme")) applyTheme(); });
+} catch { /* older engines */ }
+
+/* ---------- haptics ---------- */
+function buzz(ms) { try { if (navigator.vibrate) navigator.vibrate(ms || 8); } catch { /* no vibration */ } }
+
+/* ---------- clipboard auto-detect (v3.4) ---------- */
+let clipOffered = "";
+function checkClipboard() {
+  const chip = $("clip-chip");
+  if (!chip || !window.ReelBridge || typeof ReelBridge.getClipboard !== "function") return;
+  let text = "";
+  try { text = ReelBridge.getClipboard() || ""; } catch { return; }
+  const m = text.match(/https?:\/\/\S+/);
+  const url = m ? m[0].replace(/[)\].,;]+$/, "") : "";
+  if (url && url !== clipOffered && url !== $("url").value && state.tab === "home") {
+    clipOffered = url;
+    $("clip-text").textContent = url.replace(/^https?:\/\//, "").slice(0, 34);
+    chip.dataset.url = url;
+    chip.hidden = false;
+  } else if (!url || url === $("url").value) {
+    chip.hidden = true;
+  }
+}
+$("clip-chip").addEventListener("click", () => {
+  const u = $("clip-chip").dataset.url;
+  if (u) { $("url").value = u; $("url").dispatchEvent(new Event("input", { bubbles: true })); $("clip-chip").hidden = true; buzz(6); }
+});
+addEventListener("focus", checkClipboard);
 
 /* ---------- toast ---------- */
 let toastTimer = null;
@@ -380,10 +418,14 @@ function renderVideo() {
   const grid = $("q-grid"), agrid = $("a-grid");
   grid.textContent = "";
   agrid.textContent = "";
-  // fresh probe → clear last download's extra options so nothing leaks
-  ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264", "opt-loud"].forEach((id) => { const el = $(id); if (el) el.checked = false; });
+  // fresh probe → apply the saved default (rules), else clear so nothing leaks
+  const rules = readRules();
+  ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264", "opt-loud"].forEach((id) => {
+    const el = $(id); if (el) el.checked = !!(rules && rules[id]);
+  });
+  const brate = (rules && rules.brate) || "256";
   const bc = $("brate-chips");
-  if (bc) bc.querySelectorAll(".brate").forEach((x) => x.classList.toggle("is-on", x.dataset.br === "256"));
+  if (bc) bc.querySelectorAll(".brate").forEach((x) => x.classList.toggle("is-on", x.dataset.br === brate));
   paintVoptBadge();
   const nameOf = (k) => {
     const o = vOpts.find((x) => x.key === k) || aOpts.find((x) => x.key === k);
@@ -459,6 +501,20 @@ function paintVoptBadge() {
   badge.hidden = n === 0;
   badge.textContent = String(n);
 }
+function readRules() {
+  try { const r = JSON.parse(store.get("rm.rules") || ""); return r && typeof r === "object" ? r : null; }
+  catch { return null; }
+}
+$("vopt-remember").addEventListener("click", () => {
+  const r = {};
+  ["opt-subs", "opt-thumb", "opt-sponsor", "opt-h264", "opt-loud"].forEach((id) => { r[id] = !!(document.getElementById(id) && document.getElementById(id).checked); });
+  const on = document.querySelector("#brate-chips .brate.is-on");
+  r.brate = on ? on.dataset.br : "256";
+  store.set("rm.rules", JSON.stringify(r));
+  buzz(10);
+  toast("● Qoida saqlandi — yangi havolalarda avtomatik tanlanadi");
+});
+
 function openVOptions() {
   $("vopt-sheet").hidden = false;
   $("sheet-scrim").hidden = false;
@@ -605,8 +661,10 @@ function startPolling() {
       setRing(99);
       $("status-detail").textContent = "ffmpeg · video + audio";
     } else if (s.status === "done") {
+      buzz([18, 40, 18]);
       finishJob();
       const file = s.file || "";
+      try { if (window.ReelBridge && ReelBridge.scanMedia && file) ReelBridge.scanMedia(file); } catch { /* no scanner */ }
       if (!file) { toast("✕ Fayl yo‘li yo‘q"); show("video"); return; }
       state.lastMedia = {
         src: "/media/" + encodeURIComponent(file),
@@ -2144,6 +2202,14 @@ document.addEventListener("visibilitychange", () => {
   const m = shared.match(/https?:\/\/\S+/);
   const isShare = !!(m && (location.pathname === "/share" || sp.has("url") || sp.has("text")));
   if (isShare) history.replaceState(null, "", "/");
+
+  // home-screen shortcuts: ?tab=library / ?tab=new
+  const tabParam = sp.get("tab");
+  if (tabParam) {
+    history.replaceState(null, "", "/");
+    if (tabParam === "library") goTab("library");
+    else if (tabParam === "new") { show("home"); setTab("home"); setTimeout(() => { const u = $("url"); if (u) u.focus(); }, 350); }
+  }
 
   await capReattach();
 

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="new_link"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/sc_new"
+        android:shortcutLongLabel="@string/sc_new_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.reel.mobile"
+            android:targetClass="com.reel.mobile.MainActivity"
+            android:data="reel://new" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="library"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/sc_library"
+        android:shortcutLongLabel="@string/sc_library_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.reel.mobile"
+            android:targetClass="com.reel.mobile.MainActivity"
+            android:data="reel://library" />
+    </shortcut>
+</shortcuts>

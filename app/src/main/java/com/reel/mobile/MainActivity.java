@@ -3,9 +3,13 @@ package com.reel.mobile;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.DownloadManager;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.app.PictureInPictureParams;
 import android.content.Context;
 import android.content.BroadcastReceiver;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -31,6 +35,7 @@ import android.webkit.WebViewClient;
 import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
 import androidx.core.content.FileProvider;
+import androidx.core.app.NotificationCompat;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -45,6 +50,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.MessageDigest;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.regex.Matcher;
@@ -94,14 +100,14 @@ public class MainActivity extends Activity {
     private TextView bootText;
     private FrameLayout bootPanel;
     private String pendingShare = null;
+    private String pendingRoute = null;
     private View fullscreenChild = null;
     private WebChromeClient.CustomViewCallback fullscreenCallback = null;
     private volatile boolean checkingUpdate = false;
     private volatile boolean serverReady = false;
     private volatile boolean bootFailed = false;
     private String bootError = "";
-    private long updateDownloadId = -1;
-    private BroadcastReceiver updateReceiver;
+    private String expectedApkSha256 = "";
 
     /* PiP: the page reports the playing video's rect; we crop the system
        PiP window to exactly that. */
@@ -112,17 +118,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-
-        /* When the auto-update APK finishes downloading, open the Android
-           installer ourselves — DownloadManager alone only stores the file, the
-           dialog would never appear on its own. */
-        updateReceiver = new BroadcastReceiver() {
-            @Override public void onReceive(Context ctx, Intent intent) {
-                long id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1);
-                if (id == updateDownloadId && updateDownloadId != -1) launchInstaller();
-            }
-        };
-        registerReceiver(updateReceiver, new IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE));
 
         FrameLayout root = new FrameLayout(this);
         web = new WebView(this);
@@ -196,6 +191,7 @@ public class MainActivity extends Activity {
         setContentView(root);
         if (state != null) pendingShare = state.getString("share", null);
         paintBars("dark".equals(prefs().getString(KEY_THEME, "light")));
+        handleIntent(getIntent());   // cold start from a home-screen shortcut
 
         startBoot();
     }
@@ -307,6 +303,10 @@ public class MainActivity extends Activity {
                             String u = pendingShare;
                             pendingShare = null;
                             web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(u));
+                        } else if (pendingRoute != null) {
+                            String r = pendingRoute;
+                            pendingRoute = null;
+                            web.loadUrl("http://" + LOCAL + r);
                         } else {
                             web.loadUrl("http://" + LOCAL + "/");
                         }
@@ -525,10 +525,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         /* The server thread dies with the process; nothing to unbind. */
-        if (updateReceiver != null) {
-            try { unregisterReceiver(updateReceiver); } catch (Exception ignored) {}
-            updateReceiver = null;
-        }
         if (web != null) web.destroy();
         super.onDestroy();
     }
@@ -573,7 +569,20 @@ public class MainActivity extends Activity {
     // ---- share sheet -------------------------------------------------------
 
     private void handleIntent(Intent intent) {
-        if (intent == null || !Intent.ACTION_SEND.equals(intent.getAction())) return;
+        if (intent == null) return;
+        // Home-screen shortcuts: reel://new and reel://library -> deep-link into the UI.
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            Uri data = intent.getData();
+            if (data != null && "reel".equals(data.getScheme())) {
+                String host = data.getHost() == null ? "" : data.getHost();
+                String route = "/?tab=" + host;
+                if (serverReady) web.loadUrl("http://" + LOCAL + route);
+                else { pendingRoute = route; }
+                intent.setAction(null);
+                return;
+            }
+        }
+        if (!Intent.ACTION_SEND.equals(intent.getAction())) return;
         if (!"text/plain".equals(intent.getType())) return;
         String link = firstUrl(intent.getStringExtra(Intent.EXTRA_TEXT));
         if (link == null) {
@@ -695,7 +704,7 @@ public class MainActivity extends Activity {
                 runOnUiThread(new Runnable() {
                     @Override public void run() {
                         checkingUpdate = false;
-                        if (result != null) offerInstall(result[0], result[1]);
+                        if (result != null) offerInstall(result[0], result[1], result.length > 2 ? result[2] : "");
                     }
                 });
             }
@@ -721,7 +730,8 @@ public class MainActivity extends Activity {
             String base = apkBase != null ? apkBase
                 : "https://github.com/" + repoSlug() + "/releases/latest/download/";
             String apk = direct.startsWith("http") ? direct : base + file;
-            return new String[]{apk, j.optString("versionName", String.valueOf(code))};
+            return new String[]{apk, j.optString("versionName", String.valueOf(code)),
+                               j.optString("sha256", "").toLowerCase()};
         } catch (Exception e) {
             return null;
         }
@@ -734,26 +744,70 @@ public class MainActivity extends Activity {
         return o.toString("UTF-8");
     }
 
-    private void offerInstall(String apkUrl, String versionName) {
+    private void offerInstall(final String apkUrl, final String versionName, String sha256) {
+        expectedApkSha256 = sha256 == null ? "" : sha256.trim().toLowerCase();
+        toast("Yangi versiya " + versionName + " yuklanmoqda");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                File out = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "reel-update.apk");
+                try {
+                    HttpURLConnection c = (HttpURLConnection) new URL(apkUrl).openConnection();
+                    c.setInstanceFollowRedirects(true);
+                    c.setRequestProperty("User-Agent", "Reel-Mobile");
+                    long total = c.getContentLengthLong();
+                    InputStream in = c.getInputStream();
+                    OutputStream os = new FileOutputStream(out);
+                    byte[] buf = new byte[1 << 16];
+                    int n; long got = 0;
+                    while ((n = in.read(buf)) > 0) {
+                        os.write(buf, 0, n); got += n;
+                        showUpdateNotif(versionName, total > 0 ? (int) (got * 100 / total) : 0);
+                    }
+                    os.close(); in.close();
+                    showUpdateNotif(versionName, 100);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() { launchInstaller(); }
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() { toast("Yangilanish yuklanmadi: " + e.getMessage()); }
+                    });
+                }
+            }
+        }, "reel-update-dl").start();
+    }
+
+    /** Ongoing notification while the update APK downloads. */
+    private void showUpdateNotif(String versionName, int pct) {
         try {
-            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(apkUrl));
-            r.setMimeType("application/vnd.android.package-archive");
-            r.setTitle("Reel " + versionName);
-            r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            r.setDestinationInExternalFilesDir(this, Environment.DIRECTORY_DOWNLOADS, "reel-update.apk");
-            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
-            updateDownloadId = dm.enqueue(r);
-            toast("Yangi versiya " + versionName + " yuklanmoqda");
-        } catch (Exception e) {
-            toast("Yangilanish yuklanmadi: " + e.getMessage());
-        }
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26) {
+                NotificationChannel ch = new NotificationChannel("reel_update", "Yangilanish",
+                        NotificationManager.IMPORTANCE_LOW);
+                nm.createNotificationChannel(ch);
+            }
+            NotificationCompat.Builder b = new NotificationCompat.Builder(this, "reel_update")
+                    .setContentTitle("Reel " + versionName)
+                    .setContentText(pct >= 100 ? "Tayyorlanmoqda…" : "Yuklanmoqda " + pct + "%")
+                    .setSmallIcon(android.R.drawable.stat_sys_download)
+                    .setOngoing(pct < 100)
+                    .setProgress(100, pct, pct <= 0);
+            nm.notify(7777, b.build());
+        } catch (Exception ignored) {}
     }
 
     /** Open the system installer for the just-downloaded update APK (content:// URI). */
     private void launchInstaller() {
-        updateDownloadId = -1;
-        File apk = new File(new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), ""), "reel-update.apk");
+        File apk = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "reel-update.apk");
         if (!apk.isFile()) { toast("Yangilanish fayli topilmadi"); return; }
+        // Integrity pin: when app.json carries a sha256, refuse a mismatched APK.
+        if (expectedApkSha256 != null && expectedApkSha256.length() == 64) {
+            String got = sha256Hex(apk);
+            if (got == null || !got.equals(expectedApkSha256)) {
+                toast("Fayl mos kelmadi (xavfsizlik tekshiruvi) — yangilanish bekor qilindi");
+                return;
+            }
+        }
         try {
             Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apk);
             Intent in = new Intent(Intent.ACTION_VIEW);
@@ -763,6 +817,23 @@ public class MainActivity extends Activity {
             startActivity(in);
         } catch (Exception e) {
             toast("O'rnatib bo'lmadi — Yuklamalar/reel-update.apk ni oching");
+        }
+    }
+
+    /** SHA-256 of a file as lowercase hex, or null on failure. */
+    private String sha256Hex(File f) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            InputStream in = new java.io.FileInputStream(f);
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            in.close();
+            StringBuilder sb = new StringBuilder();
+            for (byte b : md.digest()) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
         }
     }
 
@@ -800,6 +871,22 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String version() {
             return BuildConfig.VERSION_NAME;
+        }
+
+        /** Text on the system clipboard (the app has focus when JS calls this),
+         *  used to offer a one-tap "paste the link you just copied". */
+        @JavascriptInterface
+        public String getClipboard() {
+            try {
+                ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm == null || !cm.hasPrimaryClip()) return "";
+                ClipData cd = cm.getPrimaryClip();
+                if (cd == null || cd.getItemCount() == 0) return "";
+                CharSequence cs = cd.getItemAt(0).getText();
+                return cs == null ? "" : cs.toString();
+            } catch (Exception e) {
+                return "";
+            }
         }
 
         @JavascriptInterface
@@ -870,6 +957,20 @@ public class MainActivity extends Activity {
             String ext = name.contains(".") ? name.substring(name.lastIndexOf('.') + 1).toLowerCase() : "";
             String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
             return m != null ? m : "*/*";
+        }
+
+        /** Index a finished download so it can show up in the gallery/apps.
+         *  Best-effort: app-scoped files are not always picked up by every gallery. */
+        @JavascriptInterface
+        public void scanMedia(final String name) {
+            if (name == null) return;
+            String clean = name.replace("/", "").replace("..", "");
+            File f = new File(new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel"), clean);
+            if (!f.isFile()) return;
+            try {
+                android.media.MediaScannerConnection.scanFile(MainActivity.this,
+                    new String[]{f.getAbsolutePath()}, null, null);
+            } catch (Exception ignored) {}
         }
 
         @JavascriptInterface

@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Reel</string>
+    <string name="sc_new">Yangi havola</string>
+    <string name="sc_new_long">Reel\'da yangi havolani yuklash</string>
+    <string name="sc_library">Kutubxona</string>
+    <string name="sc_library_long">Yuklanganlarni ochish</string>
 </resources>

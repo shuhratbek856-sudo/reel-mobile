@@ -62,6 +62,10 @@
             <button class="btn btn--primary" id="analyze" type="submit">Tahlash<span class="arrow" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span></button>
           </form>
           <p class="inline-error" id="home-error" role="alert" hidden></p>
+          <button class="clip-chip" id="clip-chip" type="button" hidden>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3"/></svg>
+            <span id="clip-text">Buferdagi havola</span>
+          </button>
         </section>
 
         <!-- VIDEO / QUALITY -->
@@ -300,6 +304,7 @@
           </div>
         </div>
         <button class="btn btn--primary" id="vopt-done" type="button" style="margin-top:12px">Tayyor</button>
+        <button class="vopt-remember" id="vopt-remember" type="button">Hozirgini yangi havolalar uchun standart qil</button>
       </div>
 
       <!-- CAPTURE SHEET — mini share window + multi-link batch.
