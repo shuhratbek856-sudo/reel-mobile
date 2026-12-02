@@ -1052,7 +1052,7 @@ html[data-local="1"] #server-edit { display: none; }
   background: var(--panel-soft); color: var(--text-muted); font-size: 13px; font-weight: 600;
   cursor: pointer; transition: all var(--duration-fast) var(--ease-out);
 }
-.brate.is-on { background: var(--accent); color: var(--accent-fg, #fff); border-color: var(--accent); }
+.brate.is-on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
 
 /* storage meter (settings) */
 .meter { height: 6px; border-radius: var(--radius-full); background: var(--panel-soft); overflow: hidden; margin-top: 8px; }
@@ -1079,8 +1079,8 @@ html[data-local="1"] #server-edit { display: none; }
   transition: color var(--duration-fast) ease, background var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
 .lib-tool-btn span { font-variant-numeric: tabular-nums; }
-.lib-tool-btn[aria-pressed="true"] { color: var(--accent-fg, #fff); background: var(--accent); border-color: var(--accent); }
-.file-check { display: grid; place-items: center; width: 26px; height: 26px; flex: none; margin-left: 2px; border: 2px solid var(--line); border-radius: 50%; color: var(--accent-fg, #fff); }
+.lib-tool-btn[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.file-check { display: grid; place-items: center; width: 26px; height: 26px; flex: none; margin-left: 2px; border: 2px solid var(--line); border-radius: 50%; color: var(--on-accent); }
 .file-row.is-sel .file-check { background: var(--accent); border-color: var(--accent); }
 .file-row.is-sel { background: var(--accent-muted); }
 .file-list.select-mode .file-save, .file-list.select-mode .file-rename, .file-list.select-mode .file-del, .file-list.select-mode .file-share { display: none; }
