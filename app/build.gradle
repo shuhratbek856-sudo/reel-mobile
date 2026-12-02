@@ -11,8 +11,8 @@ android {
         applicationId "com.reel.mobile"
         minSdk 24
         targetSdk 34
-        versionCode 20003
-        versionName "3.1"
+        versionCode 20004
+        versionName "3.2"
         // NOTE: no abiFilters here. abiFilters is a Set, so any list in
         // defaultConfig would ADD to each flavour's list and make every APK carry
         // both interpreters. Each flavour defines its own single ABI below.
@@ -94,4 +94,9 @@ chaquopy {
             install('certifi')
         }
     }
+}
+
+dependencies {
+    // FileProvider for cross-app sharing of on-device downloads (content:// URIs).
+    implementation 'androidx.core:core:1.12.0'
 }

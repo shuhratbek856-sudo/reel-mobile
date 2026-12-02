@@ -27,6 +27,8 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
+import androidx.core.content.FileProvider;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -792,6 +794,46 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() { shareFile(url); }
             });
+        }
+
+        /**
+         * Share a file that lives in the app's own downloads folder by NAME.
+         * Other apps cannot reach our loopback http server, so a content:// URI
+         * (FileProvider) is the only way cross-app sharing works on-device.
+         */
+        @JavascriptInterface
+        public void shareFileByName(final String name) {
+            if (name == null) return;
+            String clean = name.replace("/", "").replace("..", "");
+            File dir = new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel");
+            File f = new File(dir, clean);
+            if (!f.isFile()) {
+                File alt = new File(new File(getFilesDir(), "reel"), clean);
+                if (alt.isFile()) f = alt; else { toast("Fayl topilmadi"); return; }
+            }
+            final File file = f;
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Uri uri = FileProvider.getUriForFile(MainActivity.this,
+                                getPackageName() + ".fileprovider", file);
+                        String mime = guessMime(file.getName());
+                        Intent send = new Intent(Intent.ACTION_SEND);
+                        send.setType(mime);
+                        send.putExtra(Intent.EXTRA_STREAM, uri);
+                        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(Intent.createChooser(send, "Ulashish"));
+                    } catch (Exception e) {
+                        toast("Ulab bo'lmadi — faylni Yuklamalar orqali oling");
+                    }
+                }
+            });
+        }
+
+        private String guessMime(String name) {
+            String ext = name.contains(".") ? name.substring(name.lastIndexOf('.') + 1).toLowerCase() : "";
+            String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+            return m != null ? m : "*/*";
         }
 
         @JavascriptInterface

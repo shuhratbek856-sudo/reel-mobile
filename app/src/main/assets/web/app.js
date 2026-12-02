@@ -1389,11 +1389,16 @@ function copyToDownloads(src, name) {
    a method the caller decides the fallback (player or copy-to-Downloads). */
 function shareOnDevice(name) {
   const b = window.ReelBridge;
-  if (b) {
-    for (const m of ["shareMedia", "openMedia"]) {
-      if (typeof b[m] === "function") {
-        try { b[m](name); return true; } catch { /* try the next one */ }
-      }
+  if (!b) return false;
+  // Prefer a content:// share by file name (other apps cannot reach our loopback
+  // http server, so an http URL is useless for cross-app sharing).
+  if (typeof b.shareFileByName === "function") {
+    try { b.shareFileByName(name); return true; } catch { /* fall through */ }
+  }
+  const url = location.origin + "/media/" + encodeURIComponent(name);
+  for (const m of ["shareMedia", "openMedia"]) {
+    if (typeof b[m] === "function") {
+      try { b[m](url); return true; } catch { /* try the next one */ }
     }
   }
   return false;
@@ -1765,8 +1770,8 @@ $("pm-frame").addEventListener("click", async () => {
   toast("↓ Kadr olinmoqda…");
   try {
     const r = await api.post("/api/frame", { file: P.name, time: Math.floor(P.el.currentTime || 0) });
-    if (r.ok) { if (!shareOnDevice(r.name)) toast("✓ Kadr saqlandi: " + r.name); }
-  } catch (ex) { toast("✕ " + ex.message); }
+    if (r.ok) openMediaPreview(r.name, "Kadr saqlandi");
+  } catch (ex) { toast("✕ Kadr: " + ex.message); }
 });
 $("pm-gif").addEventListener("click", async () => {
   closeMenu();
@@ -1774,8 +1779,29 @@ $("pm-gif").addEventListener("click", async () => {
   toast("↓ GIF yasilmoqda…");
   try {
     const r = await api.post("/api/gif", { file: P.name, start: Math.max(0, Math.floor((P.el.currentTime || 0) - 2)), dur: 5 });
-    if (r.ok) { if (!shareOnDevice(r.name)) toast("✓ GIF tayyor: " + r.name); }
-  } catch (ex) { toast("✕ " + ex.message); }
+    if (r.ok) openMediaPreview(r.name, "GIF tayyor");
+  } catch (ex) { toast("✕ GIF: " + ex.message); }
+});
+
+/* ---------- media preview sheet (v3.2) ---------- */
+function openMediaPreview(name, title) {
+  state.mediaPreview = name;
+  $("media-title").textContent = title || "Natija";
+  const img = $("media-img");
+  img.src = "/media/" + encodeURIComponent(name);
+  $("media-sheet").hidden = false;
+  $("sheet-scrim").hidden = false;
+}
+function closeMediaPreview() {
+  $("media-sheet").hidden = true;
+  $("sheet-scrim").hidden = true;
+  $("media-img").removeAttribute("src");
+  state.mediaPreview = null;
+}
+$("media-close").addEventListener("click", closeMediaPreview);
+$("media-share").addEventListener("click", () => {
+  if (!state.mediaPreview) return;
+  if (!shareOnDevice(state.mediaPreview)) toast("✕ Ulab bo'lmadi");
 });
 function abReset() { P.ab = null; const b = $("pm-ab"); if (b) { b.setAttribute("aria-pressed", "false"); } }
 $("pm-ab").addEventListener("click", () => {
@@ -1823,6 +1849,7 @@ $("stage").addEventListener("touchstart", (e) => {
 
 $("sheet-scrim").addEventListener("click", () => {
   if (!$("confirm-sheet").hidden) closeConfirm();
+  else if (!$("media-sheet").hidden) closeMediaPreview();
   else if (!$("rename-sheet").hidden) closeRename();
   else if (!$("vopt-sheet").hidden) closeVOptions();
   else if (!$("preset-sheet").hidden) closePicker();
@@ -1833,6 +1860,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key !== "Escape") return;
   if (!$("pmenu").hidden) closeMenu();
   else if (!$("confirm-sheet").hidden) closeConfirm();
+  else if (!$("media-sheet").hidden) closeMediaPreview();
   else if (!$("rename-sheet").hidden) closeRename();
   else if (!$("vopt-sheet").hidden) closeVOptions();
   else if (!$("preset-sheet").hidden) closePicker();

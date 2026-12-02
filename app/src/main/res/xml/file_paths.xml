@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Downloads + generated GIF/frames live under getExternalFilesDir(Movies)/Reel -->
+    <external-files-path name="reel_downloads" path="Movies/Reel/" />
+    <!-- Fallback: internal files dir (used when external storage is unavailable) -->
+    <files-path name="reel_internal" path="reel/" />
+</paths>
