@@ -1251,7 +1251,10 @@ function paintFiles(list, files) {
          another app when the shell offers it, otherwise the in-app player).
          LAN keeps the plain DownloadManager handoff below. */
       if (isLocal()) {
-        if (!shareOnDevice(f.name)) openPlayer(src, f.name, isAudio);
+        // the file is already on the phone (app-private dir) — copy it to the
+        // PUBLIC Movies/Reel so it shows in Gallery/Files; fall back to opening.
+        if (window.ReelBridge && ReelBridge.saveToPhone) { ReelBridge.saveToPhone(f.name); toast("↓ Saqlanmoqda…"); }
+        else if (!shareOnDevice(f.name)) openPlayer(src, f.name, isAudio);
         return;
       }
       const a = document.createElement("a");
@@ -1810,7 +1813,8 @@ $("pm-dl").addEventListener("click", () => {
   /* label is painted by paintLocalWording: LAN = download to phone,
      local = share the on-device file with another app */
   if (isLocal()) {
-    if (!shareOnDevice(P.name)) copyToDownloads(P.src, P.name);
+    if (window.ReelBridge && ReelBridge.saveToPhone) { ReelBridge.saveToPhone(P.name); toast("↓ Saqlanmoqda…"); }
+    else if (!shareOnDevice(P.name)) copyToDownloads(P.src, P.name);
   } else {
     saveToPhone(P.src, P.name);
   }

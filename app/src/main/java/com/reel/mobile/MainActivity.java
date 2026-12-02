@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentValues;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -20,6 +21,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.Log;
 import android.util.Rational;
 import android.view.Gravity;
@@ -971,6 +973,55 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+        }
+
+        /** Copy an on-device download into the PUBLIC Movies/Reel folder so it
+         *  appears in the phone's Gallery and Files apps (the app-private dir does
+         *  not). Uses MediaStore on API 29+, plain file + scanner on older. */
+        @JavascriptInterface
+        public void saveToPhone(final String name) {
+            if (name == null) return;
+            String clean = name.replace("/", "").replace("..", "");
+            final File src = new File(new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel"), clean);
+            if (!src.isFile()) { toast("Fayl topilmadi"); return; }
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        if (Build.VERSION.SDK_INT >= 29) {
+                            ContentValues cv = new ContentValues();
+                            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, clean);
+                            cv.put(MediaStore.MediaColumns.MIME_TYPE, guessMime(clean));
+                            cv.put(MediaStore.MediaColumns.RELATIVE_PATH,
+                                    Environment.DIRECTORY_MOVIES + "/Reel");
+                            android.net.Uri uri = getContentResolver().insert(
+                                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv);
+                            if (uri == null) throw new Exception("MediaStore rad etdi");
+                            InputStream in = new java.io.FileInputStream(src);
+                            OutputStream out = getContentResolver().openOutputStream(uri);
+                            pump(in, out); out.close(); in.close();
+                        } else {
+                            File dir = new File(
+                                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Reel");
+                            dir.mkdirs();
+                            File dst = new File(dir, clean);
+                            InputStream in = new java.io.FileInputStream(src);
+                            OutputStream out = new FileOutputStream(dst);
+                            pump(in, out); out.close(); in.close();
+                            android.media.MediaScannerConnection.scanFile(MainActivity.this,
+                                    new String[]{dst.getAbsolutePath()}, null, null);
+                        }
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                toast("\u2713 Telefonga saqlandi \u2014 Galereya / Movies/Reel");
+                            }
+                        });
+                    } catch (Exception e) {
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() { toast("\u2715 Saqlanmadi: " + e.getMessage()); }
+                        });
+                    }
+                }
+            }, "reel-save").start();
         }
 
         private String guessMime(String name) {
