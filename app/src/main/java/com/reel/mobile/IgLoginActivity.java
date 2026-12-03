@@ -48,8 +48,12 @@ public class IgLoginActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
-        s.setUserAgentString("Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 "
-                + "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36");
+        // Desktop UA: Instagram's mobile-web page pushes "Create account"/app install;
+        // the desktop login page shows the plain username + password form instead.
+        s.setUserAgentString("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                + "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36");
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
         cm.setAcceptThirdPartyCookies(web, true);
 
         web.setWebViewClient(new WebViewClient() {

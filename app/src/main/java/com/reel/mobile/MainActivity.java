@@ -116,6 +116,53 @@ public class MainActivity extends Activity {
     private volatile String updateVersion = "";
     private volatile String updateError = "";
     private volatile boolean serverReady = false;
+    private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
+
+    /** Edge-to-edge + capture the true system-bar/cutout insets for the page. */
+    private void setupEdgeToEdge() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        } else {
+            getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS);
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            getWindow().getAttributes().layoutInDisplayCutoutMode =
+                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        final View decor = getWindow().getDecorView();
+        decor.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public android.view.WindowInsets onApplyWindowInsets(View v,
+                    android.view.WindowInsets insets) {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    int t = android.view.WindowInsets.Type.systemBars()
+                        | android.view.WindowInsets.Type.displayCutout();
+                    android.graphics.Insets in = insets.getInsets(t);
+                    insetTop = in.top; insetBottom = in.bottom;
+                    insetLeft = in.left; insetRight = in.right;
+                } else {
+                    insetTop = insets.getSystemWindowInsetTop();
+                    insetBottom = insets.getSystemWindowInsetBottom();
+                    insetLeft = insets.getSystemWindowInsetLeft();
+                    insetRight = insets.getSystemWindowInsetRight();
+                }
+                pushInsets();
+                return insets;
+            }
+        });
+        decor.requestApplyInsets();
+    }
+
+    /** Inject the measured insets as CSS custom properties (px) into the page. */
+    private void pushInsets() {
+        if (web == null || !serverReady) return;
+        float d = getResources().getDisplayMetrics().density;
+        String js = "(function(){var s=document.documentElement.style;"
+            + "s.setProperty('--sat'," + Math.round(insetTop / d) + "+'px');"
+            + "s.setProperty('--sab'," + Math.round(insetBottom / d) + "+'px');"
+            + "s.setProperty('--sal'," + Math.round(insetLeft / d) + "+'px');"
+            + "s.setProperty('--sar'," + Math.round(insetRight / d) + "+'px');})();";
+        web.evaluateJavascript(js, null);
+    }
     private volatile boolean bootFailed = false;
     private String bootError = "";
     private String expectedApkSha256 = "";
@@ -188,6 +235,14 @@ public class MainActivity extends Activity {
                    rather than Chrome's dead error page. */
                 showBootFailure();
             }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                // re-apply the inset vars now that the document exists
+                view.post(new Runnable() {
+                    @Override public void run() { pushInsets(); }
+                });
+            }
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override
@@ -208,6 +263,12 @@ public class MainActivity extends Activity {
         });
 
         setContentView(root);
+        // Draw behind the system bars. On Android 15+ the app is edge-to-edge and
+        // setStatusBarColor is ignored, so the status/nav strips fall back to the
+        // system's own (black) background - that was the "black wall at the edges,
+        // bigger above the Settings title". We go edge-to-edge and hand the real
+        // inset sizes to the page as CSS vars so content still clears the bars.
+        setupEdgeToEdge();
         if (state != null) pendingShare = state.getString("share", null);
         paintBars("dark".equals(prefs().getString(KEY_THEME, "light")));
         handleIntent(getIntent());   // cold start from a home-screen shortcut

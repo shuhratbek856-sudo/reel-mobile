@@ -382,46 +382,43 @@ function readUrl(input, errEl) {
   return normUrl(raw);
 }
 
-/* ---------- home → video probe ---------- */
+/* ---------- home → one input, three modes (Video / Rasm / Hikoya) ---------- */
 $("link-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const err = $("home-error");
   const url = readUrl($("url"), err);
   if (!url) return;
-  state.probeTok += 1;
-  const tok = state.probeTok;
-  $("analyze").disabled = true;
-  try {
-    const probe = await api.post("/api/probe", { url });
-    if (tok !== state.probeTok) return; // user went back / started a new probe
-    state.probe = { ...probe, url };
-    renderVideo();
-    show("video");
-  } catch (ex) {
-    if (tok !== state.probeTok) return;
-    showErr(err, "✕ " + ex.message);
-  } finally {
-    if (tok === state.probeTok) $("analyze").disabled = false;
+  const btn = $("analyze");
+  if (state.homeMode === "video") {
+    state.probeTok += 1;
+    const tok = state.probeTok;
+    btn.disabled = true;
+    try {
+      const probe = await api.post("/api/probe", { url });
+      if (tok !== state.probeTok) return;
+      state.probe = { ...probe, url };
+      renderVideo();
+      show("video");
+    } catch (ex) {
+      if (tok !== state.probeTok) return;
+      showErr(err, "✕ " + ex.message);
+    } finally {
+      if (tok === state.probeTok) btn.disabled = false;
+    }
+    return;
   }
-});
-
-/* ---------- home → RASM (image posts) ---------- */
-$("rasm-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const err = $("rasm-error");
-  const url = readUrl($("rasm-url"), err);
-  if (!url) return;
-  const btn = $("rasm-go");
+  const kind = state.homeMode;               // "photos" | "stories"
+  const label = kind === "stories" ? "Hikoya" : "Rasm";
   btn.disabled = true;
-  toast("↓ Rasm qidirilmoqda…");
+  toast("↓ " + label + " yuklanmoqda…");
   try {
-    const r = await api.post("/api/photos", { url, kind: "photos" });
+    const r = await api.post("/api/photos", { url, kind });
     if (r.ok) {
-      toast(`✓ ${r.count} ta rasm saqlandi`);
-      $("rasm-url").value = "";
-      goLibraryKind("photos");
+      toast(`✓ ${r.count} ta ${label.toLowerCase()} saqlandi`);
+      $("url").value = "";
+      goLibraryKind(kind);
     } else {
-      showErr(err, "✕ " + (r.error || "Rasm topilmadi"));
+      showErr(err, "✕ " + (r.error || label + " topilmadi"));
     }
   } catch (ex) {
     showErr(err, "✕ " + ex.message);
@@ -429,31 +426,26 @@ $("rasm-form").addEventListener("submit", async (e) => {
     btn.disabled = false;
   }
 });
-
-/* ---------- home → HIKOYA (stories) ---------- */
-$("hikoya-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const err = $("hikoya-error");
-  const url = readUrl($("hikoya-url"), err);
-  if (!url) return;
-  const btn = $("hikoya-go");
-  btn.disabled = true;
-  toast("↓ Hikoya yuklanmoqda…");
-  try {
-    const r = await api.post("/api/photos", { url, kind: "stories" });
-    if (r.ok) {
-      toast(`✓ ${r.count} ta hikoya saqlandi`);
-      $("hikoya-url").value = "";
-      goLibraryKind("stories");
-    } else {
-      showErr(err, "✕ " + (r.error || "Hikoya topilmadi — avval 'Kirish' orqali Instagram'ga kiring"));
-    }
-  } catch (ex) {
-    showErr(err, "✕ " + ex.message);
-  } finally {
-    btn.disabled = false;
-  }
-});
+function setHomeMode(mode) {
+  state.homeMode = mode;
+  const map = { video: "act-video", photos: "act-rasm", stories: "act-hikoya" };
+  Object.keys(map).forEach((k) => {
+    const b = $(map[k]); if (!b) return;
+    const on = k === mode;
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.classList.toggle("is-on", on);
+  });
+  $("url").placeholder = mode === "video"
+    ? "Video havolasi — youtube, tiktok…"
+    : (mode === "stories" ? "Instagram hikoya havolasi…" : "Instagram rasm/post havolasi…");
+  const ig = $("ig-row");
+  if (ig) ig.hidden = mode === "video";
+  if (mode !== "video") refreshIgStatus();
+  hideErr($("home-error"));
+}
+$("act-video").addEventListener("click", () => setHomeMode("video"));
+$("act-rasm").addEventListener("click", () => setHomeMode("photos"));
+$("act-hikoya").addEventListener("click", () => setHomeMode("stories"));
 function goLibraryKind(kind) {
   state.libKind = kind;
   goTab("library");
@@ -487,8 +479,6 @@ $("ig-logout").addEventListener("click", () => {
   toast("✓ Chiqdingiz");
   refreshIgStatus();
 });
-$("rasm-url").addEventListener("input", () => hideErr($("rasm-error")));
-$("hikoya-url").addEventListener("input", () => hideErr($("hikoya-error")));
 $("url").addEventListener("input", () => { hideErr($("home-error")); });
 $("url").addEventListener("focus", () => {
   setTimeout(() => $("url").scrollIntoView({ block: "center" }), 250);
