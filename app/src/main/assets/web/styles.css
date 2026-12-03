@@ -217,7 +217,7 @@ main::-webkit-scrollbar { display: none; }
 
 /* ---- views ---------------------------------------------------------------- */
 .view { display: none; }
-.view.on { display: block; animation: screen-in var(--duration-slow) var(--ease-out) both; }
+.view.on { display: block; animation: screen-in var(--duration) var(--ease-out) both; }
 .view.stack.on { display: flex; }
 .stack { flex-direction: column; align-items: center; text-align: center; gap: 0; }
 
@@ -446,6 +446,10 @@ h1.h1--sm { font-size: 24px; }
               height var(--duration-slide) var(--ease-slide),
               background-color var(--duration-slow) var(--ease-out);
 }
+/* Home: Video ↔ Rasm/Hikoya mode switch */
+.mode-seg { display: flex; gap: 4px; margin: 0 0 12px; padding: 4px; border-radius: var(--radius-full); background: var(--accent-muted); }
+.mode-btn { flex: 1; min-height: 40px; border: 0; border-radius: var(--radius-full); background: transparent; font-size: 13px; font-weight: 700; color: var(--text-muted); cursor: pointer; transition: background-color var(--duration-base) var(--ease-out), color var(--duration-base) var(--ease-out); }
+.mode-btn.is-on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
 .file-list { display: flex; flex-direction: column; gap: 6px; }
 /* the Video↔Audio switch gets a soft cross-move instead of a hard cut */
 .file-list.swap { animation: list-swap var(--duration-slow) var(--ease-out) both; }
@@ -973,7 +977,7 @@ html[data-theme="dark"] .btn--danger { color: #17171d; box-shadow: 0 8px 22px rg
 @media (prefers-reduced-motion: reduce) { .confirm { animation: none; } }
 
 /* animations — same curves as desktop */
-@keyframes screen-in { from { opacity: 0; transform: translateY(8px) scale(0.995); } to { opacity: 1; transform: none; } }
+@keyframes screen-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes image-in { from { opacity: 0.5; transform: scale(1.012); } to { opacity: 1; transform: none; } }
 @keyframes slide-up { from { opacity: 0; transform: translate(-50%, 8px); } to { opacity: 1; transform: translate(-50%, 0); } }
 
@@ -1163,20 +1167,11 @@ html[data-local="1"] #server-edit { display: none; }
 .ptr svg { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* View Transitions (native, Chromium 111+): hero player + directional tab morph */
-main { view-transition-name: app-main; }
+/* View Transitions (native, Chromium 111+): hero player morph only.
+   Tab-switch morph was removed - the vertical slide read as a janky refresh. */
 #player { view-transition-name: player; }
 .file-list .file-row { view-transition-name: none; }
 @media (prefers-reduced-motion: no-preference) {
-  ::view-transition-old(app-main), ::view-transition-new(app-main) { animation-duration: var(--duration-slow); animation-timing-function: var(--ease-out); }
-  ::view-transition-old(app-main) { animation-name: vt-out; }
-  ::view-transition-new(app-main) { animation-name: vt-in; }
-  html.vt-back ::view-transition-old(app-main) { animation-name: vt-out-back; }
-  html.vt-back ::view-transition-new(app-main) { animation-name: vt-in-back; }
-  @keyframes vt-out { to { opacity: 0; transform: translateY(-10px); } }
-  @keyframes vt-in { from { opacity: 0; transform: translateY(10px); } }
-  @keyframes vt-out-back { to { opacity: 0; transform: translateY(10px); } }
-  @keyframes vt-in-back { from { opacity: 0; transform: translateY(-10px); } }
   ::view-transition-old(player), ::view-transition-new(player) { animation-duration: var(--duration-slow); animation-timing-function: var(--ease-spring-soft); }
   /* while a VT runs, suppress the per-view keyframe so it does not double-animate */
   html.vt-active .view.on { animation: none; }

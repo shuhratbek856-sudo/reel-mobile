@@ -53,6 +53,10 @@
           <p class="eyebrow">REEL MOBILE</p>
           <h1>Havolani <span>yuboring</span></h1>
           <p class="copy">Sifatni tanlang — fayl bevosita telefoningizga saqlanadi.</p>
+          <div class="mode-seg" role="group" aria-label="Rejim">
+            <button class="mode-btn is-on" id="mode-video" type="button" aria-pressed="true">Video</button>
+            <button class="mode-btn" id="mode-photos" type="button" aria-pressed="false">Rasm / Hikoya</button>
+          </div>
           <!-- novalidate: the browser's own localized bubble ("Введите URL.") is
                not part of this design — validation is ours, in Uzbek, like the
                desktop app does it. -->
@@ -145,8 +149,9 @@
             <span class="count-badge" id="lib-count">0</span>
             <span class="seg" role="group" aria-label="Tur">
               <span class="seg-ind" id="seg-ind" aria-hidden="true"></span>
-              <button id="seg-video" aria-pressed="true">Video</button>
-              <button id="seg-audio" aria-pressed="false">Audio</button>
+            <button id="seg-video" aria-pressed="true">Video</button>
+            <button id="seg-audio" aria-pressed="false">Audio</button>
+            <button id="seg-photos" aria-pressed="false">Rasm</button>
             </span>
           </div>
           <div class="lib-tools">

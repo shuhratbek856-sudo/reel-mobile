@@ -85,6 +85,7 @@ MEDIA_EXTENSIONS = {
     "ts", "m2ts", "mts", "3gp", "ogv",
 }
 AUDIO_EXTENSIONS = {"mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma"}
+IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "avif", "tiff"}
 LIST_LIMIT = 500
 
 
@@ -473,6 +474,91 @@ def probe_payload(url: str) -> dict:
     return payload
 
 
+def _safe_stem(text: str) -> str:
+    text = re.sub(r"[^\w\-.\u0080-\uffff]+", "_", (text or "rasm")).strip("._ ")
+    return (text[:60] or "rasm")
+
+
+def _collect_images(info: dict) -> list[str]:
+    """Pull image URLs out of a yt-dlp info dict (single post or a flat playlist)."""
+    urls: list[str] = []
+    seen: set[str] = set()
+
+    def add(u):
+        if isinstance(u, str) and u.startswith("http") and u not in seen:
+            seen.add(u); urls.append(u)
+
+    def walk(node):
+        if not isinstance(node, dict):
+            return
+        for im in (node.get("images") or []):
+            add(im.get("url") if isinstance(im, dict) else im)
+        # best thumbnail only when there were no explicit images (single-image posts)
+        if not node.get("images"):
+            ths = node.get("thumbnails") or []
+            if ths:
+                best = max(ths, key=lambda t: (t.get("height") or 0) * (t.get("width") or 0), default={})
+                add(best.get("url") if isinstance(best, dict) else best)
+        for e in (node.get("entries") or []):
+            walk(e)
+
+    walk(info)
+    return urls
+
+
+def download_photos(url: str) -> dict:
+    """Best-effort image/story download. Works for sites whose yt-dlp extractor
+    returns an image list (or a cover thumbnail for single-image posts). Instagram
+    stories and private image posts require login and are reported honestly."""
+    import yt_dlp  # local: honours engine hot-update
+    opts = {
+        "simulate": True, "skip_download": True, "extract_flat": True,
+        "quiet": True, "no_warnings": True, "noplaylist": False,
+        "playlist_items": "1-100", "ignoreerrors": True,
+    }
+    ck = DATA / "cookies.txt"
+    if ck.exists():
+        opts["cookiefile"] = str(ck)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:  # noqa: BLE019
+        return {"ok": False, "error": f"Extract: {str(exc)[:200]}"}
+    if not info:
+        return {"ok": False, "error": "Hech narsa topilmadi"}
+    imgs = _collect_images(info)
+    if not imgs:
+        return {"ok": False, "error":
+                "Bu linkda rasm topilmadi (video bo'lishi mumkin) yoki Instagram "
+                "hikoya/rasm uchun login kerak"}
+    title = _safe_stem(info.get("title") or "rasm")
+    saved: list[str] = []
+    for i, u in enumerate(imgs[:100], 1):
+        try:
+            req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0",
+                                                      "Referer": url})
+            ext = (urlsplit(u).path.rsplit(".", 1)[-1].lower()
+                   if "." in urlsplit(u).path else "jpg")
+            if ext not in IMAGE_EXTENSIONS:
+                ext = "jpg"
+            dest = DOWNLOAD_DIR / f"{title}_{i:02d}.{ext}"
+            n = 0
+            while dest.exists() and n < 50:
+                n += 1
+                dest = DOWNLOAD_DIR / f"{title}_{i:02d}_{n}.{ext}"
+            with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as f:
+                shutil.copyfileobj(r, f)
+            if dest.stat().st_size > 128:
+                saved.append(dest.name)
+            else:
+                dest.unlink(missing_ok=True)
+        except Exception:  # noqa: BLE001
+            continue
+    if not saved:
+        return {"ok": False, "error": "Rasmlarni yuklab bo'lmadi (balki login kerak)"}
+    return {"ok": True, "count": len(saved), "files": saved}
+
+
 # yt-dlp names its per-format fragments "<title> [id].f398.mp4" and the merge
 # scratch file "<title> [id].temp.mp4". Both end in a real media extension, so a
 # suffix test alone lets them into the library as unplayable "duplicates" of a
@@ -824,6 +910,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not is_public_http_url(url):
                     return self._json({"error": "Yaroqli public http/https havola kerak"}, 400)
                 return self._json(probe_payload(url))
+            if path == "/api/photos":
+                url = str(body.get("url", "")).strip()
+                if not is_public_http_url(url):
+                    return self._json({"error": "Yaroqli public http/https havola kerak"}, 400)
+                return self._json(download_photos(url))
             if path == "/api/download":
                 url = str(body.get("url", "")).strip()
                 preset = str(body.get("preset", "best")).strip().lower()
@@ -965,7 +1056,7 @@ class Handler(BaseHTTPRequestHandler):
                 store.close()
         if path == "/api/library":
             kind = parse_qs(urlsplit(self.path).query).get("kind", ["video"])[0]
-            exts = AUDIO_EXTENSIONS if kind == "audio" else MEDIA_EXTENSIONS
+            exts = {"audio": AUDIO_EXTENSIONS, "photos": IMAGE_EXTENSIONS}.get(kind, MEDIA_EXTENSIONS)
             return self._json({"files": list_files(exts), "dir": str(DOWNLOAD_DIR)})
         return self._json({"error": "not found"}, 404)
 

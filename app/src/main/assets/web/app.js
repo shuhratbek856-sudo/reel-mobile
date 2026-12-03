@@ -50,6 +50,7 @@ const state = {
   pollFails: 0,
   probeTok: 0,
   libKind: "video",
+  homeMode: "video",
   presets: [],
   lastMedia: null,
   startedAt: null,
@@ -195,7 +196,7 @@ function moveTabInd(name) {
 }
 let segIndReady = false;
 function moveSegInd() {
-  const btn = $(state.libKind === "video" ? "seg-video" : "seg-audio");
+  const btn = $("seg-" + state.libKind);
   slide($("seg-ind"), document.querySelector(".seg"), btn, segIndReady);
   segIndReady = true;
 }
@@ -208,13 +209,9 @@ function paintJobs() {
   $("jobs-empty").hidden = live;
 }
 function goTab(tab) {
-  const from = TAB_ORDER.indexOf(state.tab), to = TAB_ORDER.indexOf(tab);
-  const back = to >= 0 && from >= 0 ? to < from : false;
-  vt(() => {
-    setTab(tab);
-    if (tab === "jobs") { show(state.viewDoneUnseen ? "done" : "progress"); return; }
-    show(tab);
-  }, back);
+  setTab(tab);
+  if (tab === "jobs") { show(state.viewDoneUnseen ? "done" : "progress"); return; }
+  show(tab);
   if (tab === "library") { moveSegInd(); loadLibrary(); }
   if (tab === "settings") renderSettings();
 }
@@ -391,6 +388,30 @@ $("link-form").addEventListener("submit", async (e) => {
   const err = $("home-error");
   const url = readUrl($("url"), err);
   if (!url) return;
+  if (state.homeMode === "photos") {
+    $("analyze").disabled = true;
+    showErr(err, "");
+    hideErr(err);
+    toast("↓ Rasm/Hikoya qidirilmoqda…");
+    try {
+      const r = await api.post("/api/photos", { url });
+      if (r.ok) {
+        toast(`✓ ${r.count} ta rasm saqlandi`);
+        state.libKind = "photos";
+        ["video", "audio", "photos"].forEach((k) => {
+          const b = $("seg-" + k); if (b) b.setAttribute("aria-pressed", k === "photos" ? "true" : "false");
+        });
+        goTab("library");
+      } else {
+        showErr(err, "✕ " + (r.error || "Rasm topilmadi"));
+      }
+    } catch (ex) {
+      showErr(err, "✕ " + ex.message);
+    } finally {
+      $("analyze").disabled = false;
+    }
+    return;
+  }
   state.probeTok += 1;
   const tok = state.probeTok;
   $("analyze").disabled = true;
@@ -407,6 +428,19 @@ $("link-form").addEventListener("submit", async (e) => {
     if (tok === state.probeTok) $("analyze").disabled = false;
   }
 });
+function setHomeMode(mode) {
+  state.homeMode = mode;
+  const on = mode === "photos";
+  $("mode-video").setAttribute("aria-pressed", on ? "false" : "true");
+  $("mode-photos").setAttribute("aria-pressed", on ? "true" : "false");
+  $("mode-video").classList.toggle("is-on", !on);
+  $("mode-photos").classList.toggle("is-on", on);
+  $("url").placeholder = on ? "https://… (rasm / hikoya havolasi)" : "https://youtube.com/watch?v=…";
+  $("analyze").firstChild && ($("analyze").firstChild.textContent = on ? "Yuklash" : "Tahlash");
+  hideErr($("home-error"));
+}
+$("mode-video").addEventListener("click", () => setHomeMode("video"));
+$("mode-photos").addEventListener("click", () => setHomeMode("photos"));
 $("url").addEventListener("input", () => { hideErr($("home-error")); });
 $("url").addEventListener("focus", () => {
   setTimeout(() => $("url").scrollIntoView({ block: "center" }), 250);
@@ -1261,6 +1295,7 @@ function askClose() {
       memory after it is gone. */
 function paintFiles(list, files) {
   const isAudio = state.libKind === "audio";
+  const isImage = state.libKind === "photos";
   // v3.1: search filter + sort + multi-select
   const q = (state.libQuery || "").trim().toLowerCase();
   let shown = q ? files.filter((f) => f.name.toLowerCase().includes(q)) : files.slice();
@@ -1282,6 +1317,7 @@ function paintFiles(list, files) {
         (selectMode ? `<span class="file-check" aria-hidden="true">${sel.has(f.name) ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>' : ""}</span>` : "") +
         `<button class="file-main" type="button"><span class="file-ic">${isAudio
           ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>'
+          : isImage ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.8"/><path d="M21 16l-5-5-9 9"/></svg>'
           : '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg>'}</span>` +
         `<span class="file-meta"><span class="file-name">${esc(f.name)}</span>` +
         `<span class="file-sub">${esc((f.extension || "").toUpperCase())} \u00b7 ${fmtBytes(f.size)}${f.dup ? '<span class="dup-tag">takror</span>' : ""}</span></span></button>` +
@@ -1292,6 +1328,7 @@ function paintFiles(list, files) {
     const src = "/media/" + encodeURIComponent(f.name);
     row.querySelector(".file-main").addEventListener("click", () => {
       if (selectMode) { toggleSelect(f.name, row); return; }
+      if (isImage) { openMediaPreview(f.name, f.name); return; }
       openPlayer(src, f.name, isAudio);
     });
     if (selectMode) row.addEventListener("click", (e) => {
@@ -1450,24 +1487,20 @@ function swapList() {
   void fl.offsetWidth; // restart the animation even when clicked twice in a row
   fl.classList.add("swap");
 }
-$("seg-video").addEventListener("click", () => {
-  if (state.libKind === "video") return;
-  state.libKind = "video";
-  $("seg-video").setAttribute("aria-pressed", "true");
-  $("seg-audio").setAttribute("aria-pressed", "false");
+function pickKind(kind) {
+  if (state.libKind === kind) return;
+  state.libKind = kind;
+  ["video", "audio", "photos"].forEach((k) => {
+    const b = $("seg-" + k);
+    if (b) b.setAttribute("aria-pressed", k === kind ? "true" : "false");
+  });
   moveSegInd();
   swapList();
   loadLibrary();
-});
-$("seg-audio").addEventListener("click", () => {
-  if (state.libKind === "audio") return;
-  state.libKind = "audio";
-  $("seg-audio").setAttribute("aria-pressed", "true");
-  $("seg-video").setAttribute("aria-pressed", "false");
-  moveSegInd();
-  swapList();
-  loadLibrary();
-});
+}
+$("seg-video").addEventListener("click", () => pickKind("video"));
+$("seg-audio").addEventListener("click", () => pickKind("audio"));
+$("seg-photos").addEventListener("click", () => pickKind("photos"));
 
 /* ---------- in-app player ---------- */
 let lastFocus = null;
@@ -1475,6 +1508,8 @@ const MIME_BY_EXT = {
   mp4: "video/mp4", mov: "video/quicktime", webm: "video/webm", m4a: "audio/mp4",
   mp3: "audio/mpeg", aac: "audio/aac", flac: "audio/flac", ogg: "audio/ogg",
   opus: "audio/ogg", wav: "audio/wav",
+  jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp",
+  gif: "image/gif", heic: "image/heic", bmp: "image/bmp", avif: "image/avif",
 };
 /* ---------- custom player ----------
    The browser's own media UI (a Russian control bar + a Russian long-press
