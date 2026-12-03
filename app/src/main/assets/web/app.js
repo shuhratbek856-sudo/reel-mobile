@@ -382,36 +382,12 @@ function readUrl(input, errEl) {
   return normUrl(raw);
 }
 
-/* ---------- home → probe ---------- */
+/* ---------- home → video probe ---------- */
 $("link-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const err = $("home-error");
   const url = readUrl($("url"), err);
   if (!url) return;
-  if (state.homeMode === "photos") {
-    $("analyze").disabled = true;
-    showErr(err, "");
-    hideErr(err);
-    toast("↓ Rasm/Hikoya qidirilmoqda…");
-    try {
-      const r = await api.post("/api/photos", { url });
-      if (r.ok) {
-        toast(`✓ ${r.count} ta rasm saqlandi`);
-        state.libKind = "photos";
-        ["video", "audio", "photos"].forEach((k) => {
-          const b = $("seg-" + k); if (b) b.setAttribute("aria-pressed", k === "photos" ? "true" : "false");
-        });
-        goTab("library");
-      } else {
-        showErr(err, "✕ " + (r.error || "Rasm topilmadi"));
-      }
-    } catch (ex) {
-      showErr(err, "✕ " + ex.message);
-    } finally {
-      $("analyze").disabled = false;
-    }
-    return;
-  }
   state.probeTok += 1;
   const tok = state.probeTok;
   $("analyze").disabled = true;
@@ -428,22 +404,64 @@ $("link-form").addEventListener("submit", async (e) => {
     if (tok === state.probeTok) $("analyze").disabled = false;
   }
 });
-function setHomeMode(mode) {
-  state.homeMode = mode;
-  const on = mode === "photos";
-  $("mode-video").setAttribute("aria-pressed", on ? "false" : "true");
-  $("mode-photos").setAttribute("aria-pressed", on ? "true" : "false");
-  $("mode-video").classList.toggle("is-on", !on);
-  $("mode-photos").classList.toggle("is-on", on);
-  $("url").placeholder = on ? "https://… (rasm / hikoya havolasi)" : "https://youtube.com/watch?v=…";
-  $("analyze").firstChild && ($("analyze").firstChild.textContent = on ? "Yuklash" : "Tahlash");
-  const ig = $("ig-row");
-  if (ig) ig.hidden = !on;
-  if (on) refreshIgStatus();
-  hideErr($("home-error"));
+
+/* ---------- home → RASM (image posts) ---------- */
+$("rasm-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const err = $("rasm-error");
+  const url = readUrl($("rasm-url"), err);
+  if (!url) return;
+  const btn = $("rasm-go");
+  btn.disabled = true;
+  toast("↓ Rasm qidirilmoqda…");
+  try {
+    const r = await api.post("/api/photos", { url, kind: "photos" });
+    if (r.ok) {
+      toast(`✓ ${r.count} ta rasm saqlandi`);
+      $("rasm-url").value = "";
+      goLibraryKind("photos");
+    } else {
+      showErr(err, "✕ " + (r.error || "Rasm topilmadi"));
+    }
+  } catch (ex) {
+    showErr(err, "✕ " + ex.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+/* ---------- home → HIKOYA (stories) ---------- */
+$("hikoya-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const err = $("hikoya-error");
+  const url = readUrl($("hikoya-url"), err);
+  if (!url) return;
+  const btn = $("hikoya-go");
+  btn.disabled = true;
+  toast("↓ Hikoya yuklanmoqda…");
+  try {
+    const r = await api.post("/api/photos", { url, kind: "stories" });
+    if (r.ok) {
+      toast(`✓ ${r.count} ta hikoya saqlandi`);
+      $("hikoya-url").value = "";
+      goLibraryKind("stories");
+    } else {
+      showErr(err, "✕ " + (r.error || "Hikoya topilmadi — avval 'Kirish' orqali Instagram'ga kiring"));
+    }
+  } catch (ex) {
+    showErr(err, "✕ " + ex.message);
+  } finally {
+    btn.disabled = false;
+  }
+});
+function goLibraryKind(kind) {
+  state.libKind = kind;
+  goTab("library");
+  ["video", "audio", "photos", "stories"].forEach((k) => {
+    const b = $("seg-" + k); if (b) b.setAttribute("aria-pressed", k === kind ? "true" : "false");
+  });
+  moveSegInd();
 }
-$("mode-video").addEventListener("click", () => setHomeMode("video"));
-$("mode-photos").addEventListener("click", () => setHomeMode("photos"));
 
 async function refreshIgStatus() {
   const row = $("ig-row"); if (!row) return;
@@ -469,6 +487,8 @@ $("ig-logout").addEventListener("click", () => {
   toast("✓ Chiqdingiz");
   refreshIgStatus();
 });
+$("rasm-url").addEventListener("input", () => hideErr($("rasm-error")));
+$("hikoya-url").addEventListener("input", () => hideErr($("hikoya-error")));
 $("url").addEventListener("input", () => { hideErr($("home-error")); });
 $("url").addEventListener("focus", () => {
   setTimeout(() => $("url").scrollIntoView({ block: "center" }), 250);
@@ -1322,8 +1342,8 @@ function askClose() {
    2. a delete invalidates the cache, so a file can never be repainted from
       memory after it is gone. */
 function paintFiles(list, files) {
-  const isAudio = state.libKind === "audio";
-  const isImage = state.libKind === "photos";
+  const IMG_RE = /\.(jpe?g|png|webp|gif|bmp|heic|avif|tiff)$/i;
+  const AUD_RE = /\.(mp3|m4a|aac|flac|ogg|opus|wav|wma)$/i;
   // v3.1: search filter + sort + multi-select
   const q = (state.libQuery || "").trim().toLowerCase();
   let shown = q ? files.filter((f) => f.name.toLowerCase().includes(q)) : files.slice();
@@ -1341,11 +1361,13 @@ function paintFiles(list, files) {
     row.className = "file-row";
     row.style.setProperty("--i", Math.min(_rowIdx++, 12));
     if (selectMode && sel.has(f.name)) row.classList.add("is-sel");
+    const fImg = IMG_RE.test(f.name);
+    const fAud = !fImg && AUD_RE.test(f.name);
     row.innerHTML =
         (selectMode ? `<span class="file-check" aria-hidden="true">${sel.has(f.name) ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>' : ""}</span>` : "") +
-        `<button class="file-main" type="button"><span class="file-ic">${isAudio
+        `<button class="file-main" type="button"><span class="file-ic">${fAud
           ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>'
-          : isImage ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.8"/><path d="M21 16l-5-5-9 9"/></svg>'
+          : fImg ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.8"/><path d="M21 16l-5-5-9 9"/></svg>'
           : '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg>'}</span>` +
         `<span class="file-meta"><span class="file-name">${esc(f.name)}</span>` +
         `<span class="file-sub">${esc((f.extension || "").toUpperCase())} \u00b7 ${fmtBytes(f.size)}${f.dup ? '<span class="dup-tag">takror</span>' : ""}</span></span></button>` +
@@ -1356,8 +1378,8 @@ function paintFiles(list, files) {
     const src = "/media/" + encodeURIComponent(f.name);
     row.querySelector(".file-main").addEventListener("click", () => {
       if (selectMode) { toggleSelect(f.name, row); return; }
-      if (isImage) { openMediaPreview(f.name, f.name); return; }
-      openPlayer(src, f.name, isAudio);
+      if (fImg) { openMediaPreview(f.name, f.name); return; }
+      openPlayer(src, f.name, fAud);
     });
     if (selectMode) row.addEventListener("click", (e) => {
       if (e.target.closest(".file-main")) return; // handled above
@@ -1371,7 +1393,7 @@ function paintFiles(list, files) {
         // the file is already on the phone (app-private dir) — copy it to the
         // PUBLIC Movies/Reel so it shows in Gallery/Files; fall back to opening.
         if (window.ReelBridge && ReelBridge.saveToPhone) { ReelBridge.saveToPhone(f.name); toast("↓ Saqlanmoqda…"); }
-        else if (!shareOnDevice(f.name)) openPlayer(src, f.name, isAudio);
+        else if (!shareOnDevice(f.name)) openPlayer(src, f.name, fAud);
         return;
       }
       const a = document.createElement("a");
@@ -1384,7 +1406,7 @@ function paintFiles(list, files) {
     });
     row.querySelector(".file-share").addEventListener("click", () => {
       if (isLocal()) { if (!shareOnDevice(f.name)) toast("✕ Ulab bo'lmadi"); }
-      else { try { navigator.share ? navigator.share({ title: f.name, url: location.origin + src }) : openPlayer(src, f.name, isAudio); } catch { /* cancelled */ } }
+      else { try { navigator.share ? navigator.share({ title: f.name, url: location.origin + src }) : openPlayer(src, f.name, fAud); } catch { /* cancelled */ } }
     });
     row.querySelector(".file-rename").addEventListener("click", () => openRename(f.name));
     row.querySelector(".file-del").addEventListener("click", () => {
@@ -1518,7 +1540,7 @@ function swapList() {
 function pickKind(kind) {
   if (state.libKind === kind) return;
   state.libKind = kind;
-  ["video", "audio", "photos"].forEach((k) => {
+  ["video", "audio", "photos", "stories"].forEach((k) => {
     const b = $("seg-" + k);
     if (b) b.setAttribute("aria-pressed", k === kind ? "true" : "false");
   });
@@ -1529,6 +1551,7 @@ function pickKind(kind) {
 $("seg-video").addEventListener("click", () => pickKind("video"));
 $("seg-audio").addEventListener("click", () => pickKind("audio"));
 $("seg-photos").addEventListener("click", () => pickKind("photos"));
+$("seg-stories").addEventListener("click", () => pickKind("stories"));
 
 /* ---------- in-app player ---------- */
 let lastFocus = null;
@@ -2157,6 +2180,13 @@ let shellUpdate = null;
 $("ver-check").addEventListener("click", async () => {
   const dl = $("ver-download");
   if (window.ReelBridge && ReelBridge.checkUpdate) {
+    // If a download is already running or finished, do NOT offer it again —
+    // just reopen the progress page. This is the "mash Tekshirish → download
+    // reappears" bug the user reported.
+    const st = readUpdateStatus();
+    if (st && (st.state === "downloading" || st.state === "done")) {
+      openUpdatePage(st); startUpdatePolling(); return;
+    }
     const btn = $("ver-check"); btn.disabled = true;
     let res = null;
     try { res = JSON.parse(ReelBridge.checkUpdate()); } catch (e) { res = null; }
@@ -2183,6 +2213,64 @@ if ($("ver-download")) $("ver-download").addEventListener("click", () => {
   if (!shellUpdate || !window.ReelBridge || !ReelBridge.downloadUpdate) return;
   $("ver-download").hidden = true;   // hide immediately: one action, no re-mash
   ReelBridge.downloadUpdate(shellUpdate.url, shellUpdate.versionName, shellUpdate.sha256 || "");
+  openUpdatePage({ state: "downloading", pct: 0, version: shellUpdate.versionName });
+  startUpdatePolling();
+});
+
+/* ---------- update progress page ---------- */
+let updatePollTimer = 0;
+function readUpdateStatus() {
+  if (!(window.ReelBridge && ReelBridge.updateStatus)) return null;
+  try { return JSON.parse(ReelBridge.updateStatus()); } catch { return null; }
+}
+function openUpdatePage(st) {
+  const page = $("update-page"); if (!page) return;
+  page.hidden = false;
+  paintUpdate(st);
+}
+function closeUpdatePage() {
+  const page = $("update-page"); if (page) page.hidden = true;
+  if (updatePollTimer) { clearTimeout(updatePollTimer); updatePollTimer = 0; }
+}
+function paintUpdate(st) {
+  const pct = Math.max(0, Math.min(100, st.pct || 0));
+  const ring = $("up-ring"); if (ring) ring.style.setProperty("--p", pct);
+  const pf = $("up-barfill"); if (pf) pf.style.width = pct + "%";
+  const pctEl = $("up-pct"); if (pctEl) pctEl.textContent = pct + "%";
+  $("up-sub").textContent = st.version ? "Reel Mobile v" + st.version : "Reel Mobile";
+  const err = $("up-err"), retry = $("up-retry");
+  if (st.state === "error") {
+    $("up-title").textContent = "Yuklab bo'lmadi";
+    err.hidden = false; err.textContent = st.error || "";
+    retry.hidden = false;
+  } else if (st.state === "done") {
+    $("up-title").textContent = "Tayyor";
+    $("up-pct").textContent = "100%";
+    $("up-sub").textContent = "O'rnatish oynasi ochilmoqda…";
+    err.hidden = true; retry.hidden = true;
+  } else {
+    $("up-title").textContent = "Yangilanish yuklanmoqda";
+    err.hidden = true; retry.hidden = true;
+  }
+}
+function startUpdatePolling() {
+  if (updatePollTimer) clearTimeout(updatePollTimer);
+  const tick = () => {
+    const st = readUpdateStatus();
+    if (!st) { closeUpdatePage(); return; }
+    paintUpdate(st);
+    if (st.state === "done") { setTimeout(closeUpdatePage, 1200); return; }
+    if (st.state === "error") return;   // leave page up with retry
+    if (st.state === "downloading") updatePollTimer = setTimeout(tick, 400);
+    else closeUpdatePage();
+  };
+  updatePollTimer = setTimeout(tick, 300);
+}
+if ($("up-retry")) $("up-retry").addEventListener("click", () => {
+  closeUpdatePage();
+  const dl = $("ver-download");
+  if (shellUpdate && dl) { dl.hidden = false; toast("● Qayta yuklash uchun bosing"); }
+  else { try { $("ver-check").click(); } catch { /* ignore */ } }
 });
 if ($("auto-update")) {
   try { $("auto-update").setAttribute("aria-checked", ReelBridge && ReelBridge.getUpdateAuto ? ReelBridge.getUpdateAuto() === "1" : "false"); } catch { /* no bridge */ }
@@ -2336,6 +2424,7 @@ document.addEventListener("visibilitychange", () => {
      it authoritative (the server's `local` flag wins over the bridge) */
   setLocalMode(null);
   applyTheme();
+  refreshIgStatus();
   /* one-time migration: the default quality is 720p now (it used to be "best",
      and old chip-clicks had persisted it). Settings owns this value from now on. */
   if (!store.get("rm.def720")) {

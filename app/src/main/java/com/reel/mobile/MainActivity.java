@@ -22,6 +22,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.Settings;
 import android.util.Log;
 import android.util.Rational;
 import android.view.Gravity;
@@ -110,6 +111,10 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback fullscreenCallback = null;
     private volatile boolean checkingUpdate = false;
     private volatile boolean updateDownloading = false;
+    private volatile String updateState = "idle";   // idle | downloading | done | error
+    private volatile int updatePct = 0;
+    private volatile String updateVersion = "";
+    private volatile String updateError = "";
     private volatile boolean serverReady = false;
     private volatile boolean bootFailed = false;
     private String bootError = "";
@@ -127,12 +132,20 @@ public class MainActivity extends Activity {
 
         FrameLayout root = new FrameLayout(this);
         web = new WebView(this);
+        // Paint the shell to the saved theme IMMEDIATELY, before the WebView or
+        // boot panel can flash the default black - this is the "black wall at the
+        // edges" the user saw (the window/WebView bg showing through insets).
+        boolean darkAtBoot = "dark".equals(prefs().getString(KEY_THEME, "light"));
+        int bootBg = darkAtBoot ? Color.parseColor("#0c0d11") : Color.parseColor("#f3f3f6");
+        root.setBackgroundColor(bootBg);
+        web.setBackgroundColor(bootBg);
         root.addView(web, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         /* The engine unpacks ~92 MB of libraries on first launch. Without a
            screen of its own the app would just look like a blank page. */
         bootPanel = new FrameLayout(this);
+        bootPanel.setBackgroundColor(bootBg);
         bootText = new TextView(this);
         FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
@@ -308,7 +321,7 @@ public class MainActivity extends Activity {
                         if (pendingShare != null) {
                             String u = pendingShare;
                             pendingShare = null;
-                            web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(u));
+                            routeShare(u);
                         } else if (pendingRoute != null) {
                             String r = pendingRoute;
                             pendingRoute = null;
@@ -599,8 +612,37 @@ public class MainActivity extends Activity {
             pendingShare = link;      // boot() picks it up once the engine is up
             return;
         }
-        web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(link));
+        routeShare(link);
         intent.setAction(null);
+    }
+
+    /** Share entry point: a floating mini-card over the source app when we may
+     *  draw overlays; otherwise fall back to the in-app share sheet. */
+    private void routeShare(String link) {
+        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
+            // Can't overlay yet: use the in-app mini sheet this time, and ask
+            // once for the permission so the NEXT share is a true mini-window.
+            web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(link));
+            try {
+                Intent ask = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+                startActivity(ask);
+                toast("Keyingi marta mini-oyna chiqadi — 'boshqa ilovalar ustida'ni yoqing");
+            } catch (Exception ignored) { }
+            return;
+        }
+        // Overlay allowed: show the card, keep the engine alive, hide the full app.
+        try {
+            Intent keep = new Intent(this, KeepAliveService.class);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(keep); else startService(keep);
+            Intent ov = new Intent(this, ShareOverlayService.class);
+            ov.putExtra("url", link);
+            ov.putExtra("port", PORT);
+            startService(ov);
+            finish();
+        } catch (Exception e) {
+            web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(link));
+        }
     }
 
     private static String firstUrl(String text) {
@@ -764,6 +806,10 @@ public class MainActivity extends Activity {
     private void startDownload(final String apkUrl, final String versionName, String sha256) {
         if (updateDownloading) return;
         updateDownloading = true;
+        updateState = "downloading";
+        updatePct = 0;
+        updateVersion = versionName;
+        updateError = "";
         expectedApkSha256 = sha256 == null ? "" : sha256.trim().toLowerCase();
         toast("Yangi versiya " + versionName + " yuklanmoqda");
         new Thread(new Runnable() {
@@ -780,16 +826,21 @@ public class MainActivity extends Activity {
                     int n; long got = 0;
                     while ((n = in.read(buf)) > 0) {
                         os.write(buf, 0, n); got += n;
-                        showUpdateNotif(versionName, total > 0 ? (int) (got * 100 / total) : 0);
+                        updatePct = total > 0 ? (int) (got * 100 / total) : 0;
+                        showUpdateNotif(versionName, updatePct);
                     }
                     os.close(); in.close();
+                    updatePct = 100;
                     showUpdateNotif(versionName, 100);
                     updateDownloading = false;
+                    updateState = "done";
                     runOnUiThread(new Runnable() {
                         @Override public void run() { launchInstaller(); }
                     });
                 } catch (Exception e) {
                     updateDownloading = false;
+                    updateState = "error";
+                    updateError = e.getMessage() == null ? "xato" : e.getMessage();
                     runOnUiThread(new Runnable() {
                         @Override public void run() { toast("Yangilanish yuklanmadi: " + e.getMessage()); }
                     });
@@ -959,6 +1010,19 @@ public class MainActivity extends Activity {
         public void downloadUpdate(final String url, final String name, final String sha) {
             if (url == null || !url.startsWith("http")) return;
             startDownload(url, name == null ? "" : name, sha == null ? "" : sha);
+        }
+
+        /** Live status of the update download, so the UI can show a % page. */
+        @JavascriptInterface
+        public String updateStatus() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("state", updateState);
+                o.put("pct", updatePct);
+                o.put("version", updateVersion);
+                o.put("error", updateError);
+            } catch (Exception ignored) {}
+            return o.toString();
         }
 
         @JavascriptInterface

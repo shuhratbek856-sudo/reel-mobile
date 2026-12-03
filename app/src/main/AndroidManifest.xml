@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Only for Android 9 and below: exporting to the public Downloads folder
          needs it there. Modern Android scopes the app's own files. -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
@@ -66,6 +67,9 @@
             android:name=".KeepAliveService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".ShareOverlayService"
+            android:exported="false" />
         <activity
             android:name=".IgLoginActivity"
             android:exported="false"

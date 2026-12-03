@@ -506,23 +506,55 @@ def _collect_images(info: dict) -> list[str]:
     return urls
 
 
-def download_photos(url: str) -> dict:
-    """Best-effort image/story download. Works for sites whose yt-dlp extractor
-    returns an image list (or a cover thumbnail for single-image posts). Instagram
-    stories and private image posts require login and are reported honestly."""
+def download_photos(url: str, kind: str = "photos") -> dict:
+    """Download images (kind=photos) or Instagram stories (kind=stories).
+    Stories are fetched with a real yt-dlp download so both the video and image
+    parts survive; image posts are scraped from the extractor's image list.
+    Both need cookies for Instagram - the app captures them via the in-app login."""
     import yt_dlp  # local: honours engine hot-update
+    ck = DATA / "cookies.txt"
+    cookie = {"cookiefile": str(ck)} if ck.exists() else {}
+
+    if kind == "stories":
+        prefix = "hikoya"
+        try:
+            with yt_dlp.YoutubeDL({
+                "quiet": True, "no_warnings": True, "ignoreerrors": True,
+                "noplaylist": False, "playlist_items": "1-100",
+                "outtmpl": str(DOWNLOAD_DIR / (prefix + "_%(title).60B_%(id).6B.%(ext)s")),
+                **cookie,
+            }) as ydl:
+                info = ydl.extract_info(url, download=True)
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": f"Hikoya: {str(exc)[:180]}"}
+        saved: list[str] = []
+        def harvest(node):
+            if not isinstance(node, dict):
+                return
+            for d in (node.get("requested_downloads") or []):
+                fp = d.get("filepath")
+                if fp and Path(fp).exists():
+                    saved.append(Path(fp).name)
+            for e in (node.get("entries") or []):
+                harvest(e)
+        harvest(info)
+        if not saved:
+            return {"ok": False, "error":
+                    "Hikoya topilmadi - Instagram login kerak yoki hikoya o'chgan"}
+        return {"ok": True, "count": len(saved), "files": saved}
+
+    # kind == "photos": scrape the image list (works for image posts / carousels)
+    prefix = "rasm"
     opts = {
         "simulate": True, "skip_download": True, "extract_flat": False,
         "quiet": True, "no_warnings": True, "noplaylist": False,
         "playlist_items": "1-100", "ignoreerrors": True,
     }
-    ck = DATA / "cookies.txt"
-    if ck.exists():
-        opts["cookiefile"] = str(ck)
+    opts.update(cookie)
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
-    except Exception as exc:  # noqa: BLE019
+    except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"Extract: {str(exc)[:200]}"}
     if not info:
         return {"ok": False, "error": "Hech narsa topilmadi"}
@@ -530,9 +562,9 @@ def download_photos(url: str) -> dict:
     if not imgs:
         return {"ok": False, "error":
                 "Bu linkda rasm topilmadi (video bo'lishi mumkin) yoki Instagram "
-                "hikoya/rasm uchun login kerak"}
+                "uchun oldin 'Kirish' orqali kiring"}
     title = _safe_stem(info.get("title") or "rasm")
-    saved: list[str] = []
+    saved = []
     for i, u in enumerate(imgs[:100], 1):
         try:
             req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0",
@@ -541,11 +573,11 @@ def download_photos(url: str) -> dict:
                    if "." in urlsplit(u).path else "jpg")
             if ext not in IMAGE_EXTENSIONS:
                 ext = "jpg"
-            dest = DOWNLOAD_DIR / f"{title}_{i:02d}.{ext}"
+            dest = DOWNLOAD_DIR / f"{prefix}_{title}_{i:02d}.{ext}"
             n = 0
             while dest.exists() and n < 50:
                 n += 1
-                dest = DOWNLOAD_DIR / f"{title}_{i:02d}_{n}.{ext}"
+                dest = DOWNLOAD_DIR / f"{prefix}_{title}_{i:02d}_{n}.{ext}"
             with urllib.request.urlopen(req, timeout=30) as r, open(dest, "wb") as f:
                 shutil.copyfileobj(r, f)
             if dest.stat().st_size > 128:
@@ -567,15 +599,22 @@ def download_photos(url: str) -> dict:
 INTERMEDIATE_RE = re.compile(r"\.(?:f\d+|temp|part\d*|ytdl|unwanted)$", re.IGNORECASE)
 
 
-def list_files(ext_set: set[str]) -> list[dict]:
+def list_files(ext_set: set[str], kind: str = "video") -> list[dict]:
     files = []
     if not DOWNLOAD_DIR.is_dir():
         return files
     for entry in DOWNLOAD_DIR.iterdir():
         if not entry.is_file() or entry.name.startswith("."):
             continue
-        if entry.suffix[1:].lower() not in ext_set:
-            continue
+        is_story = entry.name.startswith("hikoya_")
+        if kind == "stories":
+            if not is_story:
+                continue
+        else:
+            if entry.suffix[1:].lower() not in ext_set:
+                continue
+            if kind == "photos" and is_story:
+                continue  # story media lives in its own tab
         if INTERMEDIATE_RE.search(entry.stem):
             continue
         try:
@@ -912,9 +951,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(probe_payload(url))
             if path == "/api/photos":
                 url = str(body.get("url", "")).strip()
+                kind = str(body.get("kind", "photos")).strip().lower()
+                if kind not in ("photos", "stories"):
+                    kind = "photos"
                 if not is_public_http_url(url):
                     return self._json({"error": "Yaroqli public http/https havola kerak"}, 400)
-                return self._json(download_photos(url))
+                return self._json(download_photos(url, kind))
             if path == "/api/download":
                 url = str(body.get("url", "")).strip()
                 preset = str(body.get("preset", "best")).strip().lower()
@@ -1067,8 +1109,9 @@ class Handler(BaseHTTPRequestHandler):
                 store.close()
         if path == "/api/library":
             kind = parse_qs(urlsplit(self.path).query).get("kind", ["video"])[0]
-            exts = {"audio": AUDIO_EXTENSIONS, "photos": IMAGE_EXTENSIONS}.get(kind, MEDIA_EXTENSIONS)
-            return self._json({"files": list_files(exts), "dir": str(DOWNLOAD_DIR)})
+            exts = {"audio": AUDIO_EXTENSIONS, "photos": IMAGE_EXTENSIONS,
+                    "stories": IMAGE_EXTENSIONS | MEDIA_EXTENSIONS}.get(kind, MEDIA_EXTENSIONS)
+            return self._json({"files": list_files(exts, kind), "dir": str(DOWNLOAD_DIR)})
         return self._json({"error": "not found"}, 404)
 
     def _get_media(self, path: str, *, head_only: bool = False) -> None:

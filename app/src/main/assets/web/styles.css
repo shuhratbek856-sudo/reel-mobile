@@ -99,6 +99,7 @@ html[data-theme="dark"] {
    One global rule closes the whole bug class for every component at once. */
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
+html { background: var(--bg); color-scheme: light dark; }
 body {
   min-height: 100dvh;
   background: var(--bg);
@@ -447,6 +448,8 @@ h1.h1--sm { font-size: 24px; }
               background-color var(--duration-slow) var(--ease-out);
 }
 /* Home: Video ↔ Rasm/Hikoya mode switch */
+.blk-label { margin: 16px 0 6px; font-size: 12px; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
+.blk-label:first-of-type { margin-top: 4px; }
 .mode-seg { display: flex; gap: 4px; margin: 0 0 12px; padding: 4px; border-radius: var(--radius-full); background: var(--accent-muted); }
 .mode-btn { flex: 1; min-height: 40px; border: 0; border-radius: var(--radius-full); background: transparent; font-size: 13px; font-weight: 700; color: var(--text-muted); cursor: pointer; transition: background-color var(--duration-base) var(--ease-out), color var(--duration-base) var(--ease-out); }
 .mode-btn.is-on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
@@ -1183,7 +1186,22 @@ html[data-local="1"] #server-edit { display: none; }
 }
 
 /* GPU hints for the animated surfaces */
-.tab-ind, .seg-ind, .ring-fill, .file-list .file-row, .ctrl-fill, .player, main { will-change: transform, opacity; }
+.tab-ind, .seg-ind, .ring-fill, .ctrl-fill, .player, main { will-change: transform, opacity; }
+.file-list .file-row { will-change: transform, opacity; }
+
+/* ---------- dedicated update progress page ---------- */
+.update-page { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: var(--bg); padding: 24px; }
+.up-card { display: flex; flex-direction: column; align-items: center; gap: 16px; width: 100%; max-width: 340px; text-align: center; }
+.up-ring { position: relative; width: 128px; height: 128px; border-radius: 50%;
+  background: conic-gradient(var(--accent) calc(var(--p) * 1%), var(--panel-soft) 0);
+  display: grid; place-items: center; transition: background var(--duration-base) linear; }
+.up-ring::before { content: ""; position: absolute; inset: 12px; border-radius: 50%; background: var(--bg); }
+.up-pct { position: relative; font-size: 30px; font-weight: 800; color: var(--text); font-variant-numeric: tabular-nums; }
+.up-title { margin: 0; font-size: 18px; font-weight: 700; color: var(--text); }
+.up-sub { margin: 0; font-size: 13px; color: var(--text-muted); }
+.up-bar { width: 100%; height: 6px; border-radius: var(--radius-full); background: var(--panel-soft); overflow: hidden; }
+.up-bar > i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: var(--radius-full); transition: width var(--duration-base) linear; }
+.up-err { margin: 0; font-size: 13px; color: var(--danger); }
 
 /* reduced motion: everything collapses to instant */
 @media (prefers-reduced-motion: reduce) {

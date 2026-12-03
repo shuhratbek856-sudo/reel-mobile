@@ -53,25 +53,39 @@
           <p class="eyebrow">REEL MOBILE</p>
           <h1>Havolani <span>yuboring</span></h1>
           <p class="copy">Sifatni tanlang — fayl bevosita telefoningizga saqlanadi.</p>
-          <div class="mode-seg" role="group" aria-label="Rejim">
-            <button class="mode-btn is-on" id="mode-video" type="button" aria-pressed="true">Video</button>
-            <button class="mode-btn" id="mode-photos" type="button" aria-pressed="false">Rasm / Hikoya</button>
-          </div>
-          <div class="ig-row" id="ig-row" hidden>
+
+          <!-- VIDEO -->
+          <p class="blk-label">Video</p>
+          <form class="link-form" id="link-form" novalidate autocomplete="off">
+            <svg class="link-symbol" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a4.5 4.5 0 0 0 6.8.7l3-3.2a4.5 4.5 0 0 0-6.4-6.4l-1.6 1.6"/><path d="M14 10a4.5 4.5 0 0 0-6.8-.7l-3 3.2a4.5 4.5 0 0 0 6.4 6.4l1.6-1.6"/></svg>
+            <input id="url" type="url" inputmode="url" enterkeyhint="go" placeholder="Video havolasi — youtube, tiktok…" aria-label="Video havolasi" />
+            <button class="btn btn--primary" id="analyze" type="submit">Tahlash<span class="arrow" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span></button>
+          </form>
+          <p class="inline-error" id="home-error" role="alert" hidden></p>
+
+          <!-- RASM (image posts) -->
+          <p class="blk-label">Rasm</p>
+          <form class="link-form" id="rasm-form" novalidate autocomplete="off">
+            <svg class="link-symbol" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.8"/><path d="M21 16l-5-5-9 9"/></svg>
+            <input id="rasm-url" type="url" inputmode="url" enterkeyhint="go" placeholder="Rasm/post havolasi (Instagram…)" aria-label="Rasm havolasi" />
+            <button class="btn btn--primary" id="rasm-go" type="submit">Yuklash<span class="arrow" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></span></button>
+          </form>
+          <p class="inline-error" id="rasm-error" role="alert" hidden></p>
+
+          <!-- HIKOYA (stories) -->
+          <p class="blk-label">Hikoya</p>
+          <div class="ig-row" id="ig-row">
             <span class="ig-dot" id="ig-dot" aria-hidden="true"></span>
             <span class="ig-status" id="ig-status">Instagram: kirmagan</span>
             <button class="btn btn--secondary btn--sm" id="ig-login" type="button">Kirish</button>
             <button class="btn btn--ghost btn--sm" id="ig-logout" type="button" hidden>Chiqish</button>
           </div>
-          <!-- novalidate: the browser's own localized bubble ("Введите URL.") is
-               not part of this design — validation is ours, in Uzbek, like the
-               desktop app does it. -->
-          <form class="link-form" id="link-form" novalidate autocomplete="off">
-            <svg class="link-symbol" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a4.5 4.5 0 0 0 6.8.7l3-3.2a4.5 4.5 0 0 0-6.4-6.4l-1.6 1.6"/><path d="M14 10a4.5 4.5 0 0 0-6.8-.7l-3 3.2a4.5 4.5 0 0 0 6.4 6.4l1.6-1.6"/></svg>
-            <input id="url" type="url" inputmode="url" enterkeyhint="go" placeholder="https://youtube.com/watch?v=…" aria-label="Video havolasi" />
-            <button class="btn btn--primary" id="analyze" type="submit">Tahlash<span class="arrow" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></span></button>
+          <form class="link-form" id="hikoya-form" novalidate autocomplete="off">
+            <svg class="link-symbol" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.2"/><circle cx="17.2" cy="6.8" r="0.9" fill="currentColor"/></svg>
+            <input id="hikoya-url" type="url" inputmode="url" enterkeyhint="go" placeholder="Hikoya havolasi (Instagram story)" aria-label="Hikoya havolasi" />
+            <button class="btn btn--primary" id="hikoya-go" type="submit">Yuklash<span class="arrow" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></span></button>
           </form>
-          <p class="inline-error" id="home-error" role="alert" hidden></p>
+          <p class="inline-error" id="hikoya-error" role="alert" hidden></p>
           <button class="clip-chip" id="clip-chip" type="button" hidden>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3"/></svg>
             <span id="clip-text">Buferdagi havola</span>
@@ -158,6 +172,7 @@
             <button id="seg-video" aria-pressed="true">Video</button>
             <button id="seg-audio" aria-pressed="false">Audio</button>
             <button id="seg-photos" aria-pressed="false">Rasm</button>
+            <button id="seg-stories" aria-pressed="false">Hikoya</button>
             </span>
           </div>
           <div class="lib-tools">
@@ -457,6 +472,19 @@
             </button>
           </div>
         </div>
+      </div>
+    </div>
+    <!-- dedicated full-screen update progress page (opens only while downloading) -->
+    <div class="update-page" id="update-page" hidden role="dialog" aria-modal="true" aria-label="Yangilanish">
+      <div class="up-card">
+        <div class="up-ring" id="up-ring" style="--p:0">
+          <span class="up-pct" id="up-pct">0%</span>
+        </div>
+        <h2 class="up-title" id="up-title">Yangilanish yuklanmoqda</h2>
+        <p class="up-sub" id="up-sub">Reel Mobile</p>
+        <div class="up-bar"><i id="up-barfill"></i></div>
+        <p class="up-err" id="up-err" hidden></p>
+        <button class="btn btn--secondary" id="up-retry" type="button" hidden>Qayta urinish</button>
       </div>
     </div>
     <script src="/app.js"></script>
