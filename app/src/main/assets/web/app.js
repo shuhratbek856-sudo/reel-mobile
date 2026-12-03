@@ -2033,16 +2033,46 @@ if ($("engine-update")) $("engine-update").addEventListener("click", async () =>
   btn.textContent = "Dvigatelni yangilash";
   renderEngine();
 });
+let shellUpdate = null;
 $("ver-check").addEventListener("click", async () => {
+  const dl = $("ver-download");
   if (window.ReelBridge && ReelBridge.checkUpdate) {
-    ReelBridge.checkUpdate();
-    toast("Qobiq yangilanishi tekshirilmoqda…");
-  } else {
-    try { await checkBuild(); } catch { /* ignore */ }
-    if (!updateQueued && $("update-bar").hidden) toast("Yangi versiya yo‘q");
+    const btn = $("ver-check"); btn.disabled = true;
+    let res = null;
+    try { res = JSON.parse(ReelBridge.checkUpdate()); } catch (e) { res = null; }
+    btn.disabled = false;
+    if (res && res.ok && res.hasUpdate) {
+      shellUpdate = res;
+      if (dl) { dl.hidden = false; dl.textContent = "v" + res.versionName + " yuklab olish"; }
+      toast("● v" + res.versionName + " mavjud — yuklab olish uchun bosing");
+    } else if (res && res.ok) {
+      shellUpdate = null; if (dl) dl.hidden = true;
+      toast("✓ Eng yangi versiyasiz");
+    } else {
+      toast("✕ Tekshirib bo'lmadi (oflayn?)");
+    }
+    renderVersion();
+    return;
   }
+  // browser / LAN: the page itself is the build — check the fingerprint
+  try { await checkBuild(); } catch { /* ignore */ }
+  if (!updateQueued && $("update-bar").hidden) toast("Yangi versiya yo'q");
   renderVersion();
 });
+if ($("ver-download")) $("ver-download").addEventListener("click", () => {
+  if (!shellUpdate || !window.ReelBridge || !ReelBridge.downloadUpdate) return;
+  $("ver-download").hidden = true;   // hide immediately: one action, no re-mash
+  ReelBridge.downloadUpdate(shellUpdate.url, shellUpdate.versionName, shellUpdate.sha256 || "");
+});
+if ($("auto-update")) {
+  try { $("auto-update").setAttribute("aria-checked", ReelBridge && ReelBridge.getUpdateAuto ? ReelBridge.getUpdateAuto() === "1" : "false"); } catch { /* no bridge */ }
+  $("auto-update").addEventListener("click", () => {
+    const on = $("auto-update").getAttribute("aria-checked") !== "true";
+    $("auto-update").setAttribute("aria-checked", String(on));
+    try { if (window.ReelBridge && ReelBridge.setUpdateAuto) ReelBridge.setUpdateAuto(on ? "1" : "0"); } catch { /* no bridge */ }
+    toast(on ? "Avto-yangilanish yoniq" : "Avto-yangilanish o'chiq");
+  });
+}
 if ($("repo-save")) $("repo-save").addEventListener("click", () => {
   if (!(window.ReelBridge && ReelBridge.setRepo)) return;
   try { ReelBridge.setRepo(($("repo-input").value || "").trim()); } catch { /* bridge busy */ }

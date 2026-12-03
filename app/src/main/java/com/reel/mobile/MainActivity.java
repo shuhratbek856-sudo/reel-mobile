@@ -90,6 +90,7 @@ public class MainActivity extends Activity {
     private static final String PREFS = "reel";
     private static final String KEY_THEME = "theme";
     private static final String KEY_REPO = "repo";
+    private static final String KEY_UPDATE_AUTO = "update_auto";
     /* Auto-update source when the user has not set one. The A-variant has no PC
        server, so GitHub releases is its only channel; pointing it here means the
        very first install already self-updates on every later build. */
@@ -107,6 +108,7 @@ public class MainActivity extends Activity {
     private View fullscreenChild = null;
     private WebChromeClient.CustomViewCallback fullscreenCallback = null;
     private volatile boolean checkingUpdate = false;
+    private volatile boolean updateDownloading = false;
     private volatile boolean serverReady = false;
     private volatile boolean bootFailed = false;
     private String bootError = "";
@@ -688,30 +690,36 @@ public class MainActivity extends Activity {
      * new APK. GitHub is the channel that works when no PC is around; the
      * download URL is a plain CDN redirect, so no token and no API rate limit.
      */
+    private boolean autoUpdateEnabled() {
+        return "1".equals(prefs().getString(KEY_UPDATE_AUTO, "0"));
+    }
+
+    /** Auto path (onResume): only runs when the user turned auto-update ON, and
+     *  never while a check/download is already in progress. */
     private void checkForShellUpdate() {
-        if (checkingUpdate) return;
+        if (!autoUpdateEnabled() || checkingUpdate || updateDownloading) return;
         checkingUpdate = true;
         new Thread(new Runnable() {
             @Override public void run() {
                 String[] info = null;
                 try {
                     String repo = repoSlug();
-                    Log.i("reel-update", "check repo=" + repo + " installed=" + installedVersionCode());
                     if (repo != null) {
                         info = newerFrom("https://github.com/" + repo
                             + "/releases/latest/download/app.json", null);
                     }
-                    Log.i("reel-update", "newerFrom -> " + (info == null ? "no update" : (info[1] + " code? dl=" + info[0])));
-                } catch (Exception e) {
-                    Log.w("reel-update", "check failed: " + e);
+                } catch (Exception ignored) {
+                } finally {
+                    checkingUpdate = false;
                 }
                 final String[] result = info;
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        checkingUpdate = false;
-                        if (result != null) offerInstall(result[0], result[1], result.length > 2 ? result[2] : "");
-                    }
-                });
+                if (result != null) {
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            startDownload(result[0], result[1], result.length > 2 ? result[2] : "");
+                        }
+                    });
+                }
             }
         }, "reel-update").start();
     }
@@ -749,9 +757,13 @@ public class MainActivity extends Activity {
         return o.toString("UTF-8");
     }
 
-    private void offerInstall(final String apkUrl, final String versionName, String sha256) {
+    /** Single-flight download + install: a second call while one is running is
+     *  ignored, so mashing the button can never start parallel writes to the
+     *  same APK file (which corrupted it and froze the phone before). */
+    private void startDownload(final String apkUrl, final String versionName, String sha256) {
+        if (updateDownloading) return;
+        updateDownloading = true;
         expectedApkSha256 = sha256 == null ? "" : sha256.trim().toLowerCase();
-        Log.i("reel-update", "offerInstall dl=" + apkUrl + " sha=" + expectedApkSha256);
         toast("Yangi versiya " + versionName + " yuklanmoqda");
         new Thread(new Runnable() {
             @Override public void run() {
@@ -761,7 +773,6 @@ public class MainActivity extends Activity {
                     c.setInstanceFollowRedirects(true);
                     c.setRequestProperty("User-Agent", "Reel-Mobile");
                     long total = c.getContentLengthLong();
-                    Log.i("reel-update", "http " + c.getResponseCode() + " len=" + total);
                     InputStream in = c.getInputStream();
                     OutputStream os = new FileOutputStream(out);
                     byte[] buf = new byte[1 << 16];
@@ -772,10 +783,12 @@ public class MainActivity extends Activity {
                     }
                     os.close(); in.close();
                     showUpdateNotif(versionName, 100);
+                    updateDownloading = false;
                     runOnUiThread(new Runnable() {
                         @Override public void run() { launchInstaller(); }
                     });
                 } catch (Exception e) {
+                    updateDownloading = false;
                     runOnUiThread(new Runnable() {
                         @Override public void run() { toast("Yangilanish yuklanmadi: " + e.getMessage()); }
                     });
@@ -917,9 +930,44 @@ public class MainActivity extends Activity {
                 ? "Telefon xotirasi / Reel" : "Ilova xotirasi / Reel";
         }
 
+        /** CHECK ONLY — fetch + compare, return JSON, never download. The UI shows
+         *  a "Yuklab olish" button from this result; download is a separate action. */
         @JavascriptInterface
-        public void checkUpdate() {
-            checkForShellUpdate();
+        public String checkUpdate() {
+            JSONObject o = new JSONObject();
+            try {
+                String repo = repoSlug();
+                String[] info = repo == null ? null : newerFrom(
+                    "https://github.com/" + repo + "/releases/latest/download/app.json", null);
+                o.put("ok", true);
+                o.put("installed", installedVersionCode());
+                o.put("hasUpdate", info != null);
+                if (info != null) {
+                    o.put("versionName", info[1]);
+                    o.put("url", info[0]);
+                    o.put("sha256", info.length > 2 ? info[2] : "");
+                }
+            } catch (Exception e) {
+                try { o.put("ok", false); o.put("error", String.valueOf(e.getMessage())); } catch (Exception ignored) {}
+            }
+            return o.toString();
+        }
+
+        /** Explicit download+install, single-flight (guarded inside startDownload). */
+        @JavascriptInterface
+        public void downloadUpdate(final String url, final String name, final String sha) {
+            if (url == null || !url.startsWith("http")) return;
+            startDownload(url, name == null ? "" : name, sha == null ? "" : sha);
+        }
+
+        @JavascriptInterface
+        public String getUpdateAuto() {
+            return autoUpdateEnabled() ? "1" : "0";
+        }
+
+        @JavascriptInterface
+        public void setUpdateAuto(final String on) {
+            prefs().edit().putString(KEY_UPDATE_AUTO, "1".equals(on) ? "1" : "0").apply();
         }
 
         @JavascriptInterface
