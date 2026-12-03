@@ -7,6 +7,7 @@ import android.os.Bundle;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -57,6 +58,17 @@ public class IgLoginActivity extends Activity {
         cm.setAcceptThirdPartyCookies(web, true);
 
         web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                String u = req.getUrl().toString();
+                // Keep ALL http(s) inside this WebView. Instagram's page offers an
+                // "Open in the Instagram app" button (intent:// or market://) - we
+                // ignore those so the user never gets bounced to the app and back.
+                if (u.startsWith("http://") || u.startsWith("https://")) {
+                    view.loadUrl(u);
+                    return true;
+                }
+                return true; // swallow intent://, market://, etc.
+            }
             @Override public void onPageFinished(WebView view, String url) {
                 maybeCapture();
             }

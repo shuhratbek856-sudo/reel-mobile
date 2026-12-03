@@ -117,6 +117,7 @@ public class MainActivity extends Activity {
     private volatile String updateVersion = "";
     private volatile String updateError = "";
     private volatile boolean serverReady = false;
+    private FrameLayout rootView;
     private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
 
     /** Edge-to-edge + capture the true system-bar/cutout insets for the page. */
@@ -179,6 +180,7 @@ public class MainActivity extends Activity {
         super.onCreate(state);
 
         FrameLayout root = new FrameLayout(this);
+        rootView = root;
         web = new WebView(this);
         // Paint the shell to the saved theme IMMEDIATELY, before the WebView or
         // boot panel can flash the default black - this is the "black wall at the
@@ -1336,13 +1338,12 @@ public class MainActivity extends Activity {
 
     private void paintBars(boolean dark) {
         int bg = dark ? Color.parseColor("#0c0d11") : Color.parseColor("#f3f3f6");
-        if (Build.VERSION.SDK_INT >= 35) {
-            /* Android 15+ ignores statusBarColor/navigationBarColor — the bars are
-               transparent and the WINDOW background shows through, so paint that.
-               This is what removes the white strips above and below the app. */
-            getWindow().setBackgroundDrawable(
-                new android.graphics.drawable.ColorDrawable(bg));
-        } else {
+        // Always paint the WINDOW background, on every SDK. Edge-to-edge (added in
+        // v4.5) lets the system bars/cutout show the window bg; if it were left at
+        // the theme default it could read as a black wall at the screen edges.
+        getWindow().setBackgroundDrawable(
+            new android.graphics.drawable.ColorDrawable(bg));
+        if (Build.VERSION.SDK_INT < 35) {
             getWindow().setStatusBarColor(bg);
             getWindow().setNavigationBarColor(bg);
         }
@@ -1357,6 +1358,7 @@ public class MainActivity extends Activity {
         }
         decor.setSystemUiVisibility(f);
         web.setBackgroundColor(bg);
+        if (rootView != null) rootView.setBackgroundColor(bg);
         if (bootPanel != null) bootPanel.setBackgroundColor(bg);
         if (bootText != null) bootText.setTextColor(dark ? Color.parseColor("#ececf1")
                                                         : Color.parseColor("#16161d"));

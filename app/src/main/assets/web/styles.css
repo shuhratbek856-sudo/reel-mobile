@@ -456,10 +456,10 @@ h1.h1--sm { font-size: 24px; }
 .mode-seg { display: flex; gap: 4px; margin: 0 0 12px; padding: 4px; border-radius: var(--radius-full); background: var(--accent-muted); }
 .mode-btn { flex: 1; min-height: 40px; border: 0; border-radius: var(--radius-full); background: transparent; font-size: 13px; font-weight: 700; color: var(--text-muted); cursor: pointer; transition: background-color var(--duration-base) var(--ease-out), color var(--duration-base) var(--ease-out); }
 .mode-btn.is-on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
-/* Home: single input + three mode buttons */
-.home-actions { display: flex; gap: 8px; margin: 10px 0 4px; }
-.ha-btn { flex: 1; min-height: 42px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--surface); color: var(--text-muted); font-size: 13px; font-weight: 700; cursor: pointer; transition: background-color var(--duration-base) var(--ease-out), color var(--duration-base) var(--ease-out), border-color var(--duration-base) var(--ease-out); }
-.ha-btn.is-on { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+/* Home: single input + three mode buttons (iOS-style segmented pill) */
+.home-actions { display: flex; gap: 3px; margin: 12px 0 4px; padding: 4px; border-radius: var(--radius-full); background: var(--accent-muted); }
+.ha-btn { flex: 1; min-height: 40px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--text-muted); font-size: 13px; font-weight: 700; cursor: pointer; transition: background-color var(--duration-base) var(--ease-out), color var(--duration-base) var(--ease-out), box-shadow var(--duration-base) var(--ease-out); }
+.ha-btn.is-on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
 /* Instagram session row (Rasm mode) */
 .ig-row { display: flex; align-items: center; gap: 10px; margin: -4px 0 12px; padding: 10px 14px; border-radius: var(--radius-lg); background: var(--accent-muted); }
 .ig-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted); flex: none; }
