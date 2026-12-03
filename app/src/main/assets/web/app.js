@@ -437,10 +437,38 @@ function setHomeMode(mode) {
   $("mode-photos").classList.toggle("is-on", on);
   $("url").placeholder = on ? "https://… (rasm / hikoya havolasi)" : "https://youtube.com/watch?v=…";
   $("analyze").firstChild && ($("analyze").firstChild.textContent = on ? "Yuklash" : "Tahlash");
+  const ig = $("ig-row");
+  if (ig) ig.hidden = !on;
+  if (on) refreshIgStatus();
   hideErr($("home-error"));
 }
 $("mode-video").addEventListener("click", () => setHomeMode("video"));
 $("mode-photos").addEventListener("click", () => setHomeMode("photos"));
+
+async function refreshIgStatus() {
+  const row = $("ig-row"); if (!row) return;
+  let a = { loggedIn: false, session: false };
+  try { a = await api.get("/api/auth"); } catch { /* offline */ }
+  const on = !!(a.session || a.loggedIn);
+  row.classList.toggle("on", on);
+  $("ig-status").textContent = on ? "Instagram: ulangan" : "Instagram: kirmagan";
+  $("ig-login").hidden = on;
+  $("ig-logout").hidden = !on;
+}
+$("ig-login").addEventListener("click", () => {
+  if (window.ReelBridge && ReelBridge.openIgLogin) {
+    ReelBridge.openIgLogin();
+    toast("Instagram oyna ochilmoqda…");
+    setTimeout(refreshIgStatus, 1500);
+  } else {
+    toast("✕ Bu funksiya faqat ilovada ishlaydi");
+  }
+});
+$("ig-logout").addEventListener("click", () => {
+  if (window.ReelBridge && ReelBridge.igLogout) ReelBridge.igLogout();
+  toast("✓ Chiqdingiz");
+  refreshIgStatus();
+});
 $("url").addEventListener("input", () => { hideErr($("home-error")); });
 $("url").addEventListener("focus", () => {
   setTimeout(() => $("url").scrollIntoView({ block: "center" }), 250);

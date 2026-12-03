@@ -512,7 +512,7 @@ def download_photos(url: str) -> dict:
     stories and private image posts require login and are reported honestly."""
     import yt_dlp  # local: honours engine hot-update
     opts = {
-        "simulate": True, "skip_download": True, "extract_flat": True,
+        "simulate": True, "skip_download": True, "extract_flat": False,
         "quiet": True, "no_warnings": True, "noplaylist": False,
         "playlist_items": "1-100", "ignoreerrors": True,
     }
@@ -1036,6 +1036,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app_manifest())
         if path == "/api/engine":
             return self._json(engine_status())
+        if path == "/api/auth":
+            ck = DATA / "cookies.txt"
+            n = 0
+            if ck.exists():
+                try:
+                    n = sum(1 for ln in ck.read_text(encoding="utf-8", errors="replace")
+                            .splitlines() if ln.strip() and not ln.startswith("#")
+                            and "sessionid" in ln)
+                except OSError:
+                    n = 0
+            return self._json({"loggedIn": ck.exists(), "session": n > 0})
         if path == "/api/jobs":
             with JOBS_LOCK:
                 items = [{"id": j.id, "status": j.status, "title": j.title,

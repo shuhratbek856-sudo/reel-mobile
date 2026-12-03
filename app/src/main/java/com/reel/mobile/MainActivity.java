@@ -28,6 +28,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
+import android.webkit.CookieManager;
 import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -978,6 +979,30 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() { finish(); }
             });
+        }
+
+        /** Open the Instagram login web-view; it captures cookies on its own. */
+        @JavascriptInterface
+        public void openIgLogin() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        startActivity(new Intent(MainActivity.this, IgLoginActivity.class));
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "Ochib bo'lmadi", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        /** Forget the stored Instagram session. */
+        @JavascriptInterface
+        public void igLogout() {
+            try {
+                new File(new File(getFilesDir(), "reel"), "cookies.txt").delete();
+                CookieManager.getInstance().removeAllCookies(null);
+                CookieManager.getInstance().flush();
+            } catch (Exception ignored) { }
         }
 
         @JavascriptInterface

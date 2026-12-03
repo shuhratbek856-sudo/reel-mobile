@@ -450,6 +450,11 @@ h1.h1--sm { font-size: 24px; }
 .mode-seg { display: flex; gap: 4px; margin: 0 0 12px; padding: 4px; border-radius: var(--radius-full); background: var(--accent-muted); }
 .mode-btn { flex: 1; min-height: 40px; border: 0; border-radius: var(--radius-full); background: transparent; font-size: 13px; font-weight: 700; color: var(--text-muted); cursor: pointer; transition: background-color var(--duration-base) var(--ease-out), color var(--duration-base) var(--ease-out); }
 .mode-btn.is-on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+/* Instagram session row (Rasm mode) */
+.ig-row { display: flex; align-items: center; gap: 10px; margin: -4px 0 12px; padding: 10px 14px; border-radius: var(--radius-lg); background: var(--accent-muted); }
+.ig-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted); flex: none; }
+.ig-row.on .ig-dot { background: #2fbf5f; }
+.ig-status { font-size: 13px; color: var(--text); flex: 1; }
 .file-list { display: flex; flex-direction: column; gap: 6px; }
 /* the Video↔Audio switch gets a soft cross-move instead of a hard cut */
 .file-list.swap { animation: list-swap var(--duration-slow) var(--ease-out) both; }
