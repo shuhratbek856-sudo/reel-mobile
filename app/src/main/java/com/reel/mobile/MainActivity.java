@@ -93,6 +93,7 @@ public class MainActivity extends Activity {
     private static final String KEY_THEME = "theme";
     private static final String KEY_REPO = "repo";
     private static final String KEY_UPDATE_AUTO = "update_auto";
+    private static final String KEY_MINI = "mini_on";
     /* Auto-update source when the user has not set one. The A-variant has no PC
        server, so GitHub releases is its only channel; pointing it here means the
        very first install already self-updates on every later build. */
@@ -680,29 +681,32 @@ public class MainActivity extends Activity {
     /** Share entry point: a floating mini-card over the source app when we may
      *  draw overlays; otherwise fall back to the in-app share sheet. */
     private void routeShare(String link) {
-        if (Build.VERSION.SDK_INT >= 23 && !Settings.canDrawOverlays(this)) {
-            // Can't overlay yet: use the in-app mini sheet this time, and ask
-            // once for the permission so the NEXT share is a true mini-window.
-            web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(link));
+        boolean miniOn = "1".equals(prefs().getString(KEY_MINI, "0"));
+        boolean canOverlay = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this);
+        if (miniOn && canOverlay) {
+            // Show the floating mini-card, keep the engine alive, hide the full app.
             try {
-                Intent ask = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:" + getPackageName()));
-                startActivity(ask);
-                toast("Keyingi marta mini-oyna chiqadi — 'boshqa ilovalar ustida'ni yoqing");
-            } catch (Exception ignored) { }
-            return;
+                Intent keep = new Intent(this, KeepAliveService.class);
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(keep); else startService(keep);
+                Intent ov = new Intent(this, ShareOverlayService.class);
+                ov.putExtra("url", link);
+                ov.putExtra("port", PORT);
+                startService(ov);
+                finish();
+                return;
+            } catch (Exception ignored) {
+                // fall through to the in-app sheet
+            }
         }
-        // Overlay allowed: show the card, keep the engine alive, hide the full app.
-        try {
-            Intent keep = new Intent(this, KeepAliveService.class);
-            if (Build.VERSION.SDK_INT >= 26) startForegroundService(keep); else startService(keep);
-            Intent ov = new Intent(this, ShareOverlayService.class);
-            ov.putExtra("url", link);
-            ov.putExtra("port", PORT);
-            startService(ov);
-            finish();
-        } catch (Exception e) {
-            web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(link));
+        // Mini-window off or no permission: open the in-app share sheet. If the user
+        // turned mini ON but revoked the permission, nudge them to re-grant.
+        web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(link));
+        if (miniOn && !canOverlay) {
+            toast("Mini-oyna uchun 'boshqa ilovalar ustida' ruxsatini bering");
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception ignored) { }
         }
     }
 
@@ -1094,6 +1098,35 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void setUpdateAuto(final String on) {
             prefs().edit().putString(KEY_UPDATE_AUTO, "1".equals(on) ? "1" : "0").apply();
+        }
+
+        /** {granted, miniOn} for the share mini-window UI. */
+        @JavascriptInterface
+        public String overlayStatus() {
+            boolean granted = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(MainActivity.this);
+            boolean miniOn = "1".equals(prefs().getString(KEY_MINI, "0"));
+            JSONObject o = new JSONObject();
+            try { o.put("granted", granted); o.put("miniOn", miniOn); } catch (Exception ignored) {}
+            return o.toString();
+        }
+
+        @JavascriptInterface
+        public void setMiniOn(final String on) {
+            prefs().edit().putString(KEY_MINI, "1".equals(on) ? "1" : "0").apply();
+        }
+
+        /** Open the system "display over other apps" screen for this app. */
+        @JavascriptInterface
+        public void requestOverlay() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Intent i = new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:" + getPackageName()));
+                        startActivity(i);
+                    } catch (Exception ignored) { }
+                }
+            });
         }
 
         /** Close the app window. The download keeps running: the server thread

@@ -2271,11 +2271,56 @@ if ($("auto-update")) {
     toast(on ? "Avto-yangilanish yoniq" : "Avto-yangilanish o'chiq");
   });
 }
+/* ---------- share mini-window (overlay) ---------- */
+function refreshMiniStatus() {
+  const sw = $("sw-mini"); if (!sw) return;
+  if (!(window.ReelBridge && ReelBridge.overlayStatus)) {
+    // browser / LAN: no overlay here
+    if ($("mini-field")) $("mini-field").hidden = true;
+    return;
+  }
+  if ($("mini-field")) $("mini-field").hidden = false;
+  let st = { granted: false, miniOn: false };
+  try { st = JSON.parse(ReelBridge.overlayStatus()); } catch { /* bridge busy */ }
+  sw.setAttribute("aria-checked", String(!!st.miniOn));
+  const perm = $("mini-perm");
+  if (perm) perm.hidden = !!(st.miniOn && st.granted);
+  const note = $("mini-note");
+  if (note) {
+    note.textContent = st.granted
+      ? "Ruxsat berilgan. Yoqing — share qilganda ustingizda kichkina yuklash oynasi chiqadi."
+      : "Ishlatish uchun 'boshqa ilovalar ustida ko'rsatish' ruxsati kerak.";
+  }
+}
+if ($("sw-mini")) {
+  $("sw-mini").addEventListener("click", () => {
+    const on = $("sw-mini").getAttribute("aria-checked") !== "true";
+    $("sw-mini").setAttribute("aria-checked", String(on));
+    try { if (window.ReelBridge && ReelBridge.setMiniOn) ReelBridge.setMiniOn(on ? "1" : "0"); } catch { /* no bridge */ }
+    if (on) {
+      let st = { granted: false };
+      try { st = JSON.parse(ReelBridge.overlayStatus()); } catch { /* busy */ }
+      if (!st.granted) {
+        toast("Ruxsat kerak — 'boshqa ilovalar ustida'ni yoqing");
+        try { ReelBridge.requestOverlay(); } catch { /* no bridge */ }
+      } else {
+        toast("✓ Mini-oyna yoniq");
+      }
+    } else {
+      toast("Mini-oyna o'chiq");
+    }
+    refreshMiniStatus();
+  });
+}
+if ($("mini-perm")) $("mini-perm").addEventListener("click", () => {
+  try { if (window.ReelBridge && ReelBridge.requestOverlay) ReelBridge.requestOverlay(); } catch { /* no bridge */ }
+});
 if ($("repo-save")) $("repo-save").addEventListener("click", () => {
   if (!(window.ReelBridge && ReelBridge.setRepo)) return;
   try { ReelBridge.setRepo(($("repo-input").value || "").trim()); } catch { /* bridge busy */ }
 });
 async function renderSettings() {
+  refreshMiniStatus();
   /* in the native APK the server address is a device setting, so it must be
      changeable even when that server is currently unreachable. In local mode
      there is no address to change — the server IS this phone — so the field
