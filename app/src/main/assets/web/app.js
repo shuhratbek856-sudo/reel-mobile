@@ -153,6 +153,7 @@ function show(view) {
   if (tab && tab !== state.tab) setTab(tab);
   MAIN().scrollTop = 0;
   updateTabActivity();
+  if (view === "home") requestAnimationFrame(moveHomeInd);
 }
 function setTab(tab) {
   state.tab = tab;
@@ -435,6 +436,7 @@ function setHomeMode(mode) {
     b.setAttribute("aria-pressed", on ? "true" : "false");
     b.classList.toggle("is-on", on);
   });
+  moveHomeInd();
   $("url").placeholder = mode === "video"
     ? "Video havolasi — youtube, tiktok…"
     : (mode === "stories" ? "Instagram hikoya havolasi…" : "Instagram rasm/post havolasi…");
@@ -443,6 +445,14 @@ function setHomeMode(mode) {
   if (mode !== "video") refreshIgStatus();
   hideErr($("home-error"));
 }
+let homeIndReady = false;
+function moveHomeInd() {
+  const map = { video: "act-video", photos: "act-rasm", stories: "act-hikoya" };
+  const btn = $(map[state.homeMode] || "act-video");
+  slide($("ha-ind"), document.querySelector(".home-actions"), btn, homeIndReady);
+  homeIndReady = true;
+}
+addEventListener("resize", () => moveHomeInd(), { passive: true });
 $("act-video").addEventListener("click", () => setHomeMode("video"));
 $("act-rasm").addEventListener("click", () => setHomeMode("photos"));
 $("act-hikoya").addEventListener("click", () => setHomeMode("stories"));

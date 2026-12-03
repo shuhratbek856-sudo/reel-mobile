@@ -64,10 +64,10 @@
 
 html[data-theme="dark"] {
   color: #f5f5f8;
-  background: #0c0d11;
-  --bg: #0c0d11;
-  --surface: #15161c;
-  --panel-soft: #1d1e26;
+  background: #14161f;
+  --bg: #14161f;                          /* lifted off near-black so edges read as dark grey, not a "black wall" */
+  --surface: #1c1e28;
+  --panel-soft: #242630;
   --line: rgba(255, 255, 255, 0.1);
   --text: #f5f5f8;
   --text-muted: #a2a3b1;
@@ -76,7 +76,7 @@ html[data-theme="dark"] {
   --accent-strong: #ffffff;
   --on-accent: #17171d;
   --accent-muted: rgba(255, 255, 255, 0.1);
-  --raised: #23242c;                     /* a clear step above surface AND bg */
+  --raised: #2b2d38;                     /* a clear step above surface AND bg */
   --line-raised: rgba(255, 255, 255, 0.18);
   --danger: #ff7e89;
   --danger-muted: rgba(229, 81, 99, 0.12);
@@ -88,7 +88,7 @@ html[data-theme="dark"] {
   --shadow-md: 0 16px 55px rgba(0, 0, 0, 0.35);
   --shadow-accent: 0 8px 22px rgba(0, 0, 0, 0.5);
   --scrim: rgba(0, 0, 0, 0.55);
-  --blob-a: #262c44; --blob-b: #2e2742; --blob-c: #1f2a40;
+  --blob-a: #2c3556; --blob-b: #3a2f52; --blob-c: #22324f;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -155,12 +155,11 @@ svg { display: block; flex: none; }
    radial-gradient fades itself, so no blur() filter: far cheaper per frame
    on phones. Kept visible (the old near-infinite fade made them vanish). */
 .bg-motion { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
-  /* paint the theme background across the WHOLE viewport first, so the areas the
-     drifting glows do not reach are the same colour as the page - no darker
-     "black wall" strip at the screen edges (was visible on phones and desktop). */
-  background:
-    radial-gradient(120% 90% at 50% 40%, color-mix(in srgb, var(--blob-a) 22%, var(--bg)) 0%, var(--bg) 70%),
-    var(--bg);
+  /* FLAT theme background across the whole viewport - no gradient, no color-mix.
+     (An earlier colour-mix radial silently failed on some engines and left a hard
+     darker edge = the "black wall".) The drifting blobs below add the glow on top,
+     and because they are soft radial gradients there is never a sharp boundary. */
+  background: var(--bg);
 }
 .blob {
   position: absolute; width: 78vmax; height: 78vmax; border-radius: 50%;
@@ -464,9 +463,13 @@ h1.h1--sm { font-size: 24px; }
 .mode-btn { flex: 1; min-height: 40px; border: 0; border-radius: var(--radius-full); background: transparent; font-size: 13px; font-weight: 700; color: var(--text-muted); cursor: pointer; transition: background-color var(--duration-base) var(--ease-out), color var(--duration-base) var(--ease-out); }
 .mode-btn.is-on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
 /* Home: single input + three mode buttons (iOS-style segmented pill) */
-.home-actions { display: flex; gap: 3px; margin: 12px 0 4px; padding: 4px; border-radius: var(--radius-full); background: var(--accent-muted); }
-.ha-btn { flex: 1; min-height: 40px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--text-muted); font-size: 13px; font-weight: 700; cursor: pointer; transition: background-color var(--duration-base) var(--ease-out), color var(--duration-base) var(--ease-out), box-shadow var(--duration-base) var(--ease-out); }
-.ha-btn.is-on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
+.home-actions { position: relative; display: flex; gap: 3px; margin: 12px 0 4px; padding: 4px; border-radius: var(--radius-full); background: var(--accent-muted); }
+.ha-btn { position: relative; z-index: 1; flex: 1; min-height: 40px; border: 0; border-radius: var(--radius-full); background: transparent; color: var(--text-muted); font-size: 13px; font-weight: 700; cursor: pointer; transition: color var(--duration-base) var(--ease-out); }
+.ha-btn.is-on { color: var(--text); }
+/* travelling marker that springs between the three options */
+.ha-ind { position: absolute; z-index: 0; top: 0; left: 0; width: 0; height: 0; border-radius: var(--radius-full); background: var(--surface); box-shadow: var(--shadow-sm); pointer-events: none;
+  transition: transform var(--duration-spring) var(--ease-spring), width var(--duration-spring) var(--ease-spring), height var(--duration-slide) var(--ease-out), background-color var(--duration-slow) var(--ease-out); }
+.ha-ind.no-anim { transition: none; }
 /* Instagram session row (Rasm mode) */
 .ig-row { display: flex; align-items: center; gap: 10px; margin: -4px 0 12px; padding: 10px 14px; border-radius: var(--radius-lg); background: var(--accent-muted); }
 .ig-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted); flex: none; }

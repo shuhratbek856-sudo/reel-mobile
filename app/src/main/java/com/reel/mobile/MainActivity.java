@@ -186,7 +186,7 @@ public class MainActivity extends Activity {
         // boot panel can flash the default black - this is the "black wall at the
         // edges" the user saw (the window/WebView bg showing through insets).
         boolean darkAtBoot = "dark".equals(prefs().getString(KEY_THEME, "light"));
-        int bootBg = darkAtBoot ? Color.parseColor("#0c0d11") : Color.parseColor("#f3f3f6");
+        int bootBg = darkAtBoot ? Color.parseColor("#14161f") : Color.parseColor("#f3f3f6");
         root.setBackgroundColor(bootBg);
         web.setBackgroundColor(bootBg);
         root.addView(web, new FrameLayout.LayoutParams(
@@ -1337,7 +1337,7 @@ public class MainActivity extends Activity {
     }
 
     private void paintBars(boolean dark) {
-        int bg = dark ? Color.parseColor("#0c0d11") : Color.parseColor("#f3f3f6");
+        int bg = dark ? Color.parseColor("#14161f") : Color.parseColor("#f3f3f6");
         // Always paint the WINDOW background, on every SDK. Edge-to-edge (added in
         // v4.5) lets the system bars/cutout show the window bg; if it were left at
         // the theme default it could read as a black wall at the screen edges.
