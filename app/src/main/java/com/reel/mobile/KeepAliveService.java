@@ -7,7 +7,19 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.HashSet;
+import java.util.Set;
 
 import androidx.core.app.NotificationCompat;
 
@@ -21,6 +33,33 @@ public final class KeepAliveService extends Service {
     public static final String CHANNEL = "reel_download";
     private static final int NOTIF_ID = 4815;
     private static volatile int activeCount = 0;
+    private final Handler poll = new Handler(Looper.getMainLooper());
+    private final Set<String> notified = new HashSet<>();
+    private final Runnable pollTick = new Runnable() {
+        @Override public void run() {
+            try {
+                HttpURLConnection c = (HttpURLConnection)
+                        new URL("http://127.0.0.1:8787/api/jobs").openConnection();
+                c.setConnectTimeout(3000); c.setReadTimeout(3000);
+                InputStream in = c.getInputStream();
+                ByteArrayOutputStream b = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096]; int n;
+                while ((n = in.read(buf)) > 0) b.write(buf, 0, n);
+                in.close();
+                JSONObject j = new JSONObject(new String(b.toByteArray(), "UTF-8"));
+                JSONArray arr = j.optJSONArray("jobs");
+                if (arr != null) for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.getJSONObject(i);
+                    String id = o.optString("id");
+                    if ("done".equals(o.optString("status")) && !notified.contains(id)) {
+                        notified.add(id);
+                        notifyDone(o.optString("title", o.optString("file", "Yuklandi")));
+                    }
+                }
+            } catch (Exception ignored) { /* server not ready yet */ }
+            if (activeCount > 0) poll.postDelayed(this, 3000);
+        }
+    };
 
     public static void begin(Context c) {
         activeCount++;
@@ -61,6 +100,21 @@ public final class KeepAliveService extends Service {
                 .setOngoing(true)
                 .build();
         startForeground(NOTIF_ID, n);
+        poll.postDelayed(pollTick, 3000);
+    }
+
+    /** A one-shot "download finished" system notification. */
+    private void notifyDone(String title) {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            Notification d = new NotificationCompat.Builder(this, CHANNEL)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("Tayyor")
+                    .setContentText(title)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify((int) (System.currentTimeMillis() % 100000), d);
+        } catch (Exception ignored) {}
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -69,6 +123,8 @@ public final class KeepAliveService extends Service {
 
     @Override public void onDestroy() {
         activeCount = 0;
+        poll.removeCallbacks(pollTick);
+        notified.clear();
         super.onDestroy();
     }
 

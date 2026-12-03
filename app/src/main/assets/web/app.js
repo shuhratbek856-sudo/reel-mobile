@@ -1119,6 +1119,12 @@ async function capStart() {
   capChrome();
   updateTabActivity();
   startBatchPolling();
+  // keep the process alive so the batch finishes even after we leave
+  try { if (window.ReelBridge && ReelBridge.startKeepAlive) ReelBridge.startKeepAlive(); } catch { /* no service */ }
+  // the share mini-window flow: start it, then get out of the way
+  if (state.mini && window.ReelBridge && ReelBridge.closeApp) {
+    setTimeout(() => { try { ReelBridge.closeApp(); } catch { /* ignore */ } }, 500);
+  }
 }
 
 /* One loop for the whole batch: sequential requests, self-rescheduling, so a
@@ -1885,24 +1891,26 @@ $("pm-pip").addEventListener("click", () => {
 });
 
 /* ---------- v3.1 media ops: frame, gif, A-B loop ---------- */
-$("pm-frame").addEventListener("click", async () => {
-  closeMenu();
+async function makeFrame() {
   if (!P.name || !P.el) return;
   toast("↓ Kadr olinmoqda…");
   try {
     const r = await api.post("/api/frame", { file: P.name, time: Math.floor(P.el.currentTime || 0) });
     if (r.ok) openMediaPreview(r.name, "Kadr saqlandi");
   } catch (ex) { toast("✕ Kadr: " + ex.message); }
-});
-$("pm-gif").addEventListener("click", async () => {
-  closeMenu();
+}
+async function makeGif() {
   if (!P.name || !P.el) return;
   toast("↓ GIF yasilmoqda…");
   try {
     const r = await api.post("/api/gif", { file: P.name, start: Math.max(0, Math.floor((P.el.currentTime || 0) - 2)), dur: 5 });
     if (r.ok) openMediaPreview(r.name, "GIF tayyor");
   } catch (ex) { toast("✕ GIF: " + ex.message); }
-});
+}
+$("pm-frame").addEventListener("click", () => { closeMenu(); makeFrame(); });
+$("pm-gif").addEventListener("click", () => { closeMenu(); makeGif(); });
+if ($("c-frame")) $("c-frame").addEventListener("click", makeFrame);
+if ($("c-gif")) $("c-gif").addEventListener("click", makeGif);
 
 /* ---------- media preview sheet (v3.2) ---------- */
 function openMediaPreview(name, title) {

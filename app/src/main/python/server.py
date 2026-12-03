@@ -945,6 +945,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app_manifest())
         if path == "/api/engine":
             return self._json(engine_status())
+        if path == "/api/jobs":
+            with JOBS_LOCK:
+                items = [{"id": j.id, "status": j.status, "title": j.title,
+                          "file": Path(j.filepath).name if j.filepath else ""}
+                         for j in JOBS.values()]
+            return self._json({"jobs": items})
         if path == "/api/progress":
             job_id = parse_qs(urlsplit(self.path).query).get("job", [""])[0]
             with JOBS_LOCK:

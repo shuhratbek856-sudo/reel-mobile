@@ -970,6 +970,16 @@ public class MainActivity extends Activity {
             prefs().edit().putString(KEY_UPDATE_AUTO, "1".equals(on) ? "1" : "0").apply();
         }
 
+        /** Close the app window. The download keeps running: the server thread
+         *  and the keep-alive service live in the process, so finishing the
+         *  activity only hides the UI - exactly the "start it and get out" flow. */
+        @JavascriptInterface
+        public void closeApp() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { finish(); }
+            });
+        }
+
         @JavascriptInterface
         public String getRepo() {
             String r = prefs().getString(KEY_REPO, "");
