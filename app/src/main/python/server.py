@@ -676,7 +676,7 @@ def resolve_media(name: str) -> Path | None:
     target = (root / unquote(name)).resolve()
     if target.parent != root:
         return None
-    if target.suffix[1:].lower() not in MEDIA_EXTENSIONS | AUDIO_EXTENSIONS:
+    if target.suffix[1:].lower() not in MEDIA_EXTENSIONS | AUDIO_EXTENSIONS | IMAGE_EXTENSIONS:
         return None
     if not target.is_file():
         return None
