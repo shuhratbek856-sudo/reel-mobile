@@ -1096,6 +1096,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/jobs":
             with JOBS_LOCK:
                 items = [{"id": j.id, "status": j.status, "title": j.title,
+                          "url": j.url, "percent": j.percent,
+                          "error": j.error,
                           "file": Path(j.filepath).name if j.filepath else ""}
                          for j in JOBS.values()]
             return self._json({"jobs": items})

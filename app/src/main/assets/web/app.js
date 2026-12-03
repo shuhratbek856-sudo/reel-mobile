@@ -919,6 +919,33 @@ function capRestore() {
   return kept;
 }
 
+/* Jobs started outside the web UI (the share mini-overlay) live only in the
+   server's job table. On boot we pull them in so they show up in the Yuklash
+   tab with real status/progress/errors - otherwise the user sees "nothing". */
+async function syncServerJobs() {
+  try {
+    const { jobs } = await api.get("/api/jobs");
+    if (!Array.isArray(jobs) || !jobs.length) return;
+    const have = new Set(state.batch.map((x) => x.jobId).filter(Boolean));
+    let added = false;
+    for (const j of jobs) {
+      if (!j.id || have.has(j.id)) continue;
+      state.batch.push({
+        id: ++capSeq, url: j.url || "", title: j.title || "(nomsiz)", thumb: "",
+        heights: [], video: null, audio: null,
+        jobId: j.id, status: j.status || "ready", ts: Date.now(),
+        detail: "", pct: (typeof j.percent === "number" ? j.percent : null),
+        file: j.file || "", error: j.error || "",
+      });
+      added = true;
+    }
+    if (added) { capSave(); renderCap(); capChrome(); }
+    if (state.batch.some((it) => it.jobId && CAP_ACTIVE.includes(it.status))) startBatchPolling();
+  } catch { /* server not reachable yet */ }
+}
+// Coming back from Instagram without a reload should still pick up overlay jobs.
+document.addEventListener("visibilitychange", () => { if (!document.hidden) syncServerJobs(); });
+
 function capStatusText(it) {
   switch (it.status) {
     case "queued": return "Navbatda…";
@@ -2517,6 +2544,7 @@ document.addEventListener("visibilitychange", () => {
   state.batch = capRestore();
   renderCap();
   capChrome();
+  syncServerJobs();   // surface jobs started outside the web UI (the share mini-window)
 
   /* Web Share Target: Instagram / YouTube / TikTok / X / … → Share → Reel.
      The OS posts the link to /share. It must NOT open the full app: the link
