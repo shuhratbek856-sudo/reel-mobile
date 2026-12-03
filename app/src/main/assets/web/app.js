@@ -126,6 +126,22 @@ const MAIN = () => document.querySelector("main");
    back into the running download screen. */
 const VIEW_TAB = { home: "home", video: "home", progress: "jobs", done: "jobs", library: "library", settings: "settings" };
 
+/* View Transition wrapper: native smooth morph where supported (Chromium 111+),
+   otherwise just run the change. `back` reverses the slide direction. */
+function vt(fn, back) {
+  if (typeof document.startViewTransition === "function") {
+    const root = document.documentElement;
+    root.classList.toggle("vt-back", !!back);
+    root.classList.add("vt-active");
+    const t = document.startViewTransition(fn);
+    t.finished.finally(() => root.classList.remove("vt-active"));
+    return t;
+  }
+  fn();
+  return null;
+}
+const TAB_ORDER = ["home", "jobs", "library", "settings"];
+
 function show(view) {
   state.view = view;
   if (view === "done") state.viewDoneUnseen = false;
@@ -145,6 +161,10 @@ function setTab(tab) {
     t.setAttribute("aria-current", t.dataset.tab === tab ? "page" : "false")
   );
   moveTabInd(tab);
+  // subtle background parallax: the blob field leans toward the active tab
+  const idx = TAB_ORDER.indexOf(tab);
+  const bg = document.querySelector(".bg-motion");
+  if (bg && idx >= 0) bg.style.transform = "translateX(" + ((idx - 1.5) * 3) + "vw)";
 }
 
 /* The active marker must TRAVEL from the old tab to the new one. Painting a
@@ -188,9 +208,13 @@ function paintJobs() {
   $("jobs-empty").hidden = live;
 }
 function goTab(tab) {
-  setTab(tab);
-  if (tab === "jobs") { show(state.viewDoneUnseen ? "done" : "progress"); return; }
-  show(tab);
+  const from = TAB_ORDER.indexOf(state.tab), to = TAB_ORDER.indexOf(tab);
+  const back = to >= 0 && from >= 0 ? to < from : false;
+  vt(() => {
+    setTab(tab);
+    if (tab === "jobs") { show(state.viewDoneUnseen ? "done" : "progress"); return; }
+    show(tab);
+  }, back);
   if (tab === "library") { moveSegInd(); loadLibrary(); }
   if (tab === "settings") renderSettings();
 }
@@ -234,6 +258,9 @@ function applyTheme() {
 function setTheme(dark) {
   store.set("rm.theme", dark ? "dark" : "light");
   buzz(6);
+  const root = document.documentElement;
+  root.classList.add("theme-morph");
+  setTimeout(() => root.classList.remove("theme-morph"), 260);
   applyTheme();
 }
 $("theme").addEventListener("click", () =>
@@ -580,16 +607,31 @@ $("start").addEventListener("click", async () => {
   }
 });
 
+let _ringShown = 0, _ringRaf = 0;
+function tweenRingNumber(target) {
+  cancelAnimationFrame(_ringRaf);
+  const from = _ringShown, t0 = performance.now(), dur = 320;
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / dur);
+    const v = from + (target - from) * (1 - Math.pow(1 - k, 3)); // ease-out cubic
+    $("ring-pct").textContent = Math.round(v) + "%";
+    _ringShown = v;
+    if (k < 1) _ringRaf = requestAnimationFrame(step);
+  };
+  _ringRaf = requestAnimationFrame(step);
+}
 function setRing(percent) {
   const wrap = $("ring-wrap"), ring = $("ring"), C = 364.4;
   if (percent == null) {
     wrap.classList.add("ring--indeterminate");
     $("ring-pct").textContent = "…";
+    _ringShown = 0;
     return;
   }
   wrap.classList.remove("ring--indeterminate");
-  ring.style.strokeDashoffset = String(C * (1 - Math.min(100, percent) / 100));
-  $("ring-pct").textContent = Math.round(percent) + "%";
+  const target = Math.min(100, percent);
+  ring.style.strokeDashoffset = String(C * (1 - target / 100)); // arc eases via CSS
+  tweenRingNumber(target);                                       // number counts, never jumps
 }
 
 /* phase stepper — a glance tells where the job is (mobile sessions are
@@ -680,6 +722,7 @@ function startPolling() {
       $("done-save").setAttribute("download", file);
       setRing(100);
       setStep("save");
+      const rw = $("ring-wrap"); if (rw) { rw.classList.add("pulse-ring"); setTimeout(() => rw.classList.remove("pulse-ring"), 760); }
       state.viewDoneUnseen = true;
       /* Only someone already watching the progress screen is moved to «Tayyor».
          Anyone else just sees the ✓ badge on the Yuklash tab — finishing a job
@@ -1223,9 +1266,11 @@ function paintFiles(list, files) {
   const sel = state.selected || (state.selected = new Set());
   const selectMode = !!state.selectMode;
   list.textContent = "";
+  let _rowIdx = 0;
   for (const f of shown) {
     const row = document.createElement("div");
     row.className = "file-row";
+    row.style.setProperty("--i", Math.min(_rowIdx++, 12));
     if (selectMode && sel.has(f.name)) row.classList.add("is-sel");
     row.innerHTML =
         (selectMode ? `<span class="file-check" aria-hidden="true">${sel.has(f.name) ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>' : ""}</span>` : "") +
@@ -1311,7 +1356,7 @@ function toggleSelect(name, row) {
   if (sel.has(name)) sel.delete(name); else sel.add(name);
   row.classList.toggle("is-sel", sel.has(name));
   const chk = row.querySelector(".file-check");
-  if (chk) chk.innerHTML = sel.has(name) ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>' : "";
+  if (chk) chk.innerHTML = sel.has(name) ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path class="check-draw" d="M5 12l5 5L20 6"/></svg>' : "";
   updateSelBar();
 }
 function updateSelBar() {
@@ -1744,10 +1789,12 @@ function openPlayer(src, name, isAudio) {
     return;
   }
   el.onerror = showFallback;
-  $("player").hidden = false;
-  $("sheet-scrim").hidden = false;
-  document.querySelector("main").inert = true;
-  document.querySelector(".tabs").inert = true;
+  vt(() => {
+    $("player").hidden = false;
+    $("sheet-scrim").hidden = false;
+    document.querySelector("main").inert = true;
+    document.querySelector(".tabs").inert = true;
+  });
   /* focus the sheet, not its close button — an auto-focused ✕/⋮ looks "lit"
      (focus ring) and pulls the eye away from the video */
   $("player").focus();
@@ -1779,10 +1826,12 @@ function closePlayer() {
   closeMenu();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   $("player").classList.remove("pseudo-full");
-  $("player").hidden = true;
-  $("sheet-scrim").hidden = true;
-  document.querySelector("main").inert = false;
-  document.querySelector(".tabs").inert = false;
+  vt(() => {
+    $("player").hidden = true;
+    $("sheet-scrim").hidden = true;
+    document.querySelector("main").inert = false;
+    document.querySelector(".tabs").inert = false;
+  });
   reportVideoState();   // the shell must stop cropping a PiP for a dead video
   if (lastFocus && lastFocus.focus) lastFocus.focus();
 }
@@ -2321,3 +2370,68 @@ $("rename-form").addEventListener("submit", async (e) => {
   }
 });
 
+
+/* ================= v4.0 micro-interactions ================= */
+(function () {
+  if (window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  document.addEventListener("pointerdown", (e) => {
+    const t = e.target.closest(".btn, .q-chip, .tab, .lib-tool-btn, .brate, .icon-btn");
+    if (!t) return;
+    const r = t.getBoundingClientRect();
+    const s = Math.max(r.width, r.height) * 1.1;
+    const rip = document.createElement("span");
+    rip.className = "ripple";
+    rip.style.width = rip.style.height = s + "px";
+    rip.style.left = (e.clientX - r.left - s / 2) + "px";
+    rip.style.top = (e.clientY - r.top - s / 2) + "px";
+    const cs = getComputedStyle(t);
+    const prevPos = cs.position, prevOvf = t.style.overflow;
+    if (prevPos === "static") t.style.position = "relative";
+    t.style.overflow = "hidden";
+    t.appendChild(rip);
+    setTimeout(() => {
+      rip.remove();
+      t.style.overflow = prevOvf;
+      if (prevPos === "static") t.style.position = "";
+    }, 520);
+  });
+})();
+
+/* scrub time bubble over the seek bar */
+(function () {
+  const seek = $("c-seek"), stage = $("stage");
+  if (!seek || !stage) return;
+  const bubble = document.createElement("div");
+  bubble.className = "scrub-bubble"; stage.appendChild(bubble);
+  const pct = (x) => { const r = seek.getBoundingClientRect(); return Math.max(0, Math.min(1, (x - r.left) / r.width)); };
+  const set = (x) => { const el = P.el; if (el && isFinite(el.duration)) bubble.textContent = fmtDur(pct(x) * el.duration); };
+  seek.addEventListener("pointerdown", (e) => { set(e.clientX); bubble.classList.add("on"); });
+  seek.addEventListener("pointermove", (e) => { if (P.scrubbing) set(e.clientX); });
+  ["pointerup", "pointercancel"].forEach((ev) => seek.addEventListener(ev, () => bubble.classList.remove("on")));
+})();
+
+/* pull-to-refresh in the library */
+(function () {
+  const view = $("view-library"), list = $("file-list");
+  if (!view || !list) return;
+  const ptr = document.createElement("div");
+  ptr.className = "ptr";
+  ptr.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-3-6.7"/></svg>';
+  view.insertBefore(ptr, list);
+  let startY = 0, pulling = false, dist = 0;
+  view.addEventListener("touchstart", (e) => {
+    if (state.tab === "library" && MAIN().scrollTop <= 0) { startY = e.touches[0].clientY; pulling = true; dist = 0; }
+  }, { passive: true });
+  view.addEventListener("touchmove", (e) => {
+    if (!pulling) return;
+    dist = e.touches[0].clientY - startY;
+    if (dist > 0) ptr.style.height = Math.min(60, dist * 0.5) + "px";
+  }, { passive: true });
+  view.addEventListener("touchend", () => {
+    if (!pulling) return; pulling = false;
+    if (dist > 70) {
+      ptr.classList.add("on"); ptr.style.height = "";
+      Promise.resolve(loadLibrary()).finally(() => setTimeout(() => ptr.classList.remove("on"), 450));
+    } else { ptr.style.height = ""; }
+  });
+})();
