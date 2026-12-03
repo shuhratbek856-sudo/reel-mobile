@@ -1,19 +1,15 @@
 package com.reel.mobile;
 
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
-import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -21,7 +17,6 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import org.json.JSONObject;
 
@@ -31,39 +26,30 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
-import androidx.core.app.NotificationCompat;
-
 /**
  * A tiny floating card shown over the app the user shared from (Instagram...).
- * It IS a foreground service so the system cannot kill it (and the download
- * server that lives in the same process) the moment the activity finishes.
  * It talks straight to the on-device server (127.0.0.1:PORT) - no WebView needed.
+ * Feedback is drawn INSIDE the card (a status line), because Android suppresses
+ * Toasts from a background app - the card is already on screen, so it is always
+ * visible. Video/Audio jobs are polled so the user sees real progress.
  */
 public class ShareOverlayService extends Service {
 
-    private static final String CH = "reel_overlay";
-    private static final int NID = 4816;
-
     private WindowManager wm;
     private View card;
+    private TextView statusView;
     private String baseUrl = "http://127.0.0.1:8787";
     private String link = "";
     private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override public IBinder onBind(Intent i) { return null; }
 
-    // NOTE: this is a plain started service, NOT a foreground service. On
-    // targetSdk 34 startForeground() without a declared foregroundServiceType
-    // crashes. The process is kept alive by KeepAliveService (foreground,
-    // dataSync), which routeShare starts first - so this service, living in the
-    // same foreground process, is not killed when the activity finishes.
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && intent.hasExtra("url")) {
             link = intent.getStringExtra("url");
             int port = intent.getIntExtra("port", 8787);
             baseUrl = "http://127.0.0.1:" + port;
             if (link == null) link = "";
-            // (re)build the card for the new share
             if (card != null) { try { wm.removeView(card); } catch (Exception ignored) {} card = null; }
             show();
         }
@@ -82,7 +68,7 @@ public class ShareOverlayService extends Service {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#15161c"));
+        bg.setColor(Color.parseColor("#1c1e28"));
         bg.setCornerRadius(dp(18));
         bg.setStroke(dp(1), Color.parseColor("#2b2c36"));
         root.setBackground(bg);
@@ -112,7 +98,7 @@ public class ShareOverlayService extends Service {
         linkView.setTextColor(Color.parseColor("#8c8e9b"));
         linkView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         linkView.setMaxLines(1);
-        linkView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        linkView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         root.addView(linkView);
 
         LinearLayout row = new LinearLayout(this);
@@ -123,6 +109,15 @@ public class ShareOverlayService extends Service {
         addPick(row, "Rasm", "photos");
         addPick(row, "Hikoya", "stories");
         root.addView(row);
+
+        statusView = new TextView(this);
+        statusView.setText("Turini tanlang");
+        statusView.setTextColor(Color.parseColor("#a2a3b1"));
+        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        sp.topMargin = dp(10);
+        root.addView(statusView, sp);
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -139,7 +134,6 @@ public class ShareOverlayService extends Service {
         try {
             wm.addView(card, lp);
         } catch (Exception e) {
-            Toast.makeText(this, "Mini-oycha xatosi: " + e.getMessage(), Toast.LENGTH_LONG).show();
             card = null;
             stopSelf();
         }
@@ -153,7 +147,7 @@ public class ShareOverlayService extends Service {
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         b.setPadding(dp(4), 0, dp(4), 0);
         GradientDrawable bb = new GradientDrawable();
-        bb.setColor(Color.parseColor("#23242c"));
+        bb.setColor(Color.parseColor("#2b2d38"));
         bb.setCornerRadius(dp(10));
         b.setBackground(bb);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -164,56 +158,105 @@ public class ShareOverlayService extends Service {
         row.addView(b, lp);
     }
 
+    private void setStatus(final String text) {
+        main.post(new Runnable() {
+            @Override public void run() { if (statusView != null) statusView.setText(text); }
+        });
+    }
+
     private void onPick(final String mode) {
-        Toast.makeText(this, "Boshlanmoqda…", Toast.LENGTH_SHORT).show();
         final String url = link;
+        setStatus("Boshlanmoqda…");
         new Thread(new Runnable() {
             @Override public void run() {
-                final String msg = fire(url, mode);
-                main.post(new Runnable() {
-                    @Override public void run() {
-                        Toast.makeText(ShareOverlayService.this, msg, Toast.LENGTH_LONG).show();
-                        if (msg.startsWith("✓")) stopSelf();
-                    }
-                });
+                if ("photos".equals(mode) || "stories".equals(mode)) {
+                    String msg = firePhotos(url, mode);
+                    setStatus(msg);
+                    if (msg.startsWith("✓")) main.postDelayed(closeRunnable, 2500);
+                    return;
+                }
+                // video / audio: enqueue, then poll the job so progress shows in the card
+                String jobId = enqueue(url, mode);
+                if (jobId == null) { setStatus("✕ Server javob bermadi"); return; }
+                pollJob(jobId);
             }
         }).start();
     }
 
-    /** One POST to the local engine. Returns a short Uzbek result line. */
-    private String fire(String url, String mode) {
-        try {
-            String path, body;
-            if ("photos".equals(mode) || "stories".equals(mode)) {
-                path = "/api/photos";
-                body = "{\"url\":\"" + esc(url) + "\",\"kind\":\"" + mode + "\"}";
-            } else {
-                path = "/api/download";
-                String preset = "audio".equals(mode) ? "mp3" : "best";
-                body = "{\"url\":\"" + esc(url) + "\",\"preset\":\"" + preset + "\",\"opts\":{}}";
+    private final Runnable closeRunnable = new Runnable() {
+        @Override public void run() { stopSelf(); }
+    };
+
+    /** Poll /api/progress until the job settles; render status in the card. */
+    private void pollJob(String jobId) {
+        for (int i = 0; i < 600; i++) {
+            JSONObject p = getJson("/api/progress?job=" + jobId);
+            if (p == null) { setStatus("✕ Holat olinmadi"); return; }
+            String st = p.optString("status", "");
+            if ("downloading".equals(st) || "queued".equals(st) || "processing".equals(st)) {
+                double pct = p.optDouble("percent", -1);
+                setStatus(pct >= 0 ? ("● " + Math.round(pct) + "%") : "● Yuklanmoqda…");
+            } else if ("done".equals(st)) {
+                setStatus("✓ Tayyor: " + shortName(p.optString("file", p.optString("title", ""))));
+                main.postDelayed(closeRunnable, 2500);
+                return;
+            } else if ("cancelled".equals(st)) {
+                setStatus("○ Bekor qilindi"); return;
+            } else if ("error".equals(st)) {
+                setStatus("✕ " + p.optString("error", "xato")); return;
             }
+            try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+        }
+    }
+
+    private static String shortName(String s) {
+        if (s == null) return "";
+        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        if (slash >= 0) s = s.substring(slash + 1);
+        return s.length() > 26 ? s.substring(0, 25) + "…" : s;
+    }
+
+    /** POST /api/download; returns the jobId or null. */
+    private String enqueue(String url, String mode) {
+        String preset = "audio".equals(mode) ? "mp3" : "best";
+        String body = "{\"url\":\"" + esc(url) + "\",\"preset\":\"" + preset + "\",\"opts\":{}}";
+        JSONObject j = postJson("/api/download", body);
+        return j == null ? null : j.optString("jobId", null);
+    }
+
+    /** photos/stories are synchronous; returns a short Uzbek result line. */
+    private String firePhotos(String url, String mode) {
+        String body = "{\"url\":\"" + esc(url) + "\",\"kind\":\"" + mode + "\"}";
+        JSONObject j = postJson("/api/photos", body);
+        if (j == null) return "✕ Server javob bermadi — ilovani bir marta oching";
+        if (j.optBoolean("ok")) return "✓ " + j.optInt("count") + " ta saqlandi";
+        return "✕ " + j.optString("error", "topilmadi");
+    }
+
+    // ---- tiny HTTP helpers ---------------------------------------------------
+
+    private JSONObject getJson(String path) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(baseUrl + path).openConnection();
+            c.setConnectTimeout(8000); c.setReadTimeout(8000);
+            return new JSONObject(readAll(c.getInputStream()));
+        } catch (Exception e) { return null; }
+    }
+
+    private JSONObject postJson(String path, String body) {
+        try {
             HttpURLConnection c = (HttpURLConnection) new URL(baseUrl + path).openConnection();
             c.setRequestMethod("POST");
             c.setRequestProperty("Content-Type", "application/json");
             c.setConnectTimeout(8000);
-            c.setReadTimeout(("photos".equals(mode) || "stories".equals(mode)) ? 120000 : 15000);
+            c.setReadTimeout(path.equals("/api/photos") ? 120000 : 20000);
             c.setDoOutput(true);
             OutputStream os = c.getOutputStream();
             os.write(body.getBytes("UTF-8")); os.close();
-            int code = c.getResponseCode();
-            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            InputStream in = c.getResponseCode() >= 400 ? c.getErrorStream() : c.getInputStream();
             String resp = readAll(in);
-            JSONObject j = new JSONObject(resp == null || resp.isEmpty() ? "{}" : resp);
-            if (code == 409) return "● Bu allaqachon navbatda";
-            if ("video".equals(mode) || "audio".equals(mode)) {
-                if (j.has("jobId")) return "✓ Yuklash boshlandi";
-                return "✕ " + j.optString("error", "xato");
-            }
-            if (j.optBoolean("ok")) return "✓ " + j.optInt("count") + " ta saqlandi";
-            return "✕ " + j.optString("error", "topilmadi");
-        } catch (Exception e) {
-            return "✕ Server javob bermadi — ilovani bir marta oching";
-        }
+            return new JSONObject(resp == null || resp.isEmpty() ? "{}" : resp);
+        } catch (Exception e) { return null; }
     }
 
     private static String esc(String s) {
