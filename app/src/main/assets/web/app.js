@@ -2284,7 +2284,7 @@ function refreshMiniStatus() {
   try { st = JSON.parse(ReelBridge.overlayStatus()); } catch { /* bridge busy */ }
   sw.setAttribute("aria-checked", String(!!st.miniOn));
   const perm = $("mini-perm");
-  if (perm) perm.hidden = !!(st.miniOn && st.granted);
+  if (perm) perm.hidden = !!st.granted;
   const note = $("mini-note");
   if (note) {
     note.textContent = st.granted

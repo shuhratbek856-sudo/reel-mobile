@@ -681,10 +681,11 @@ public class MainActivity extends Activity {
     /** Share entry point: a floating mini-card over the source app when we may
      *  draw overlays; otherwise fall back to the in-app share sheet. */
     private void routeShare(String link) {
-        boolean miniOn = "1".equals(prefs().getString(KEY_MINI, "0"));
+        // Mini-window is ON by default; the switch in Settings can turn it off.
+        boolean miniOn = "1".equals(prefs().getString(KEY_MINI, "1"));
         boolean canOverlay = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(this);
         if (miniOn && canOverlay) {
-            // Show the floating mini-card, keep the engine alive, hide the full app.
+            // Keep the process alive first (foreground service), then the card.
             try {
                 Intent keep = new Intent(this, KeepAliveService.class);
                 if (Build.VERSION.SDK_INT >= 26) startForegroundService(keep); else startService(keep);
@@ -698,11 +699,11 @@ public class MainActivity extends Activity {
                 // fall through to the in-app sheet
             }
         }
-        // Mini-window off or no permission: open the in-app share sheet. If the user
-        // turned mini ON but revoked the permission, nudge them to re-grant.
+        // No overlay: open the in-app share sheet. If mini is wanted but the
+        // permission is missing, say so plainly and offer the system page.
         web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(link));
         if (miniOn && !canOverlay) {
-            toast("Mini-oyna uchun 'boshqa ilovalar ustida' ruxsatini bering");
+            toast("Mini-oycha uchun ruxsat YO'Q — Sozlamada Reel'ga 'boshqa ilovalar ustida'ni YOQING");
             try {
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:" + getPackageName())));
@@ -1104,7 +1105,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String overlayStatus() {
             boolean granted = Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(MainActivity.this);
-            boolean miniOn = "1".equals(prefs().getString(KEY_MINI, "0"));
+            boolean miniOn = "1".equals(prefs().getString(KEY_MINI, "1"));
             JSONObject o = new JSONObject();
             try { o.put("granted", granted); o.put("miniOn", miniOn); } catch (Exception ignored) {}
             return o.toString();

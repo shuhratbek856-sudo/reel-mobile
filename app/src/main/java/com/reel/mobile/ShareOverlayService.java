@@ -1,15 +1,21 @@
 package com.reel.mobile;
 
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.LayoutInflater;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -25,28 +31,43 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 
+import androidx.core.app.NotificationCompat;
+
 /**
  * A tiny floating card shown over the app the user shared from (Instagram...).
- * It talks straight to the on-device server (127.0.0.1:PORT) so no WebView or
- * full activity is needed. The user taps Video / Audio / Rasm / Hikoya and the
- * download starts; the card can be dismissed with X.
+ * It IS a foreground service so the system cannot kill it (and the download
+ * server that lives in the same process) the moment the activity finishes.
+ * It talks straight to the on-device server (127.0.0.1:PORT) - no WebView needed.
  */
 public class ShareOverlayService extends Service {
+
+    private static final String CH = "reel_overlay";
+    private static final int NID = 4816;
 
     private WindowManager wm;
     private View card;
     private String baseUrl = "http://127.0.0.1:8787";
+    private String link = "";
+    private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override public IBinder onBind(Intent i) { return null; }
 
+    // NOTE: this is a plain started service, NOT a foreground service. On
+    // targetSdk 34 startForeground() without a declared foregroundServiceType
+    // crashes. The process is kept alive by KeepAliveService (foreground,
+    // dataSync), which routeShare starts first - so this service, living in the
+    // same foreground process, is not killed when the activity finishes.
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent == null || card != null) return START_NOT_STICKY;
-        String url = intent.getStringExtra("url");
-        int port = intent.getIntExtra("port", 8787);
-        if (url == null) url = "";
-        baseUrl = "http://127.0.0.1:" + port;
-        show(url);
-        return START_NOT_STICKY;
+        if (intent != null && intent.hasExtra("url")) {
+            link = intent.getStringExtra("url");
+            int port = intent.getIntExtra("port", 8787);
+            baseUrl = "http://127.0.0.1:" + port;
+            if (link == null) link = "";
+            // (re)build the card for the new share
+            if (card != null) { try { wm.removeView(card); } catch (Exception ignored) {} card = null; }
+            show();
+        }
+        return START_STICKY;
     }
 
     private int dp(float v) {
@@ -54,8 +75,9 @@ public class ShareOverlayService extends Service {
                 getResources().getDisplayMetrics());
     }
 
-    private void show(final String url) {
+    private void show() {
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        if (wm == null) { stopSelf(); return; }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -73,9 +95,8 @@ public class ShareOverlayService extends Service {
         title.setText("Reel — yuklab olish");
         title.setTextColor(Color.parseColor("#f5f5f8"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        LinearLayout.LayoutParams tpl = new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        head.addView(title, tpl);
+        head.addView(title, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         Button x = new Button(this);
         x.setText("✕");
         x.setTextColor(Color.parseColor("#a2a3b1"));
@@ -86,21 +107,21 @@ public class ShareOverlayService extends Service {
         head.addView(x);
         root.addView(head);
 
-        TextView link = new TextView(this);
-        link.setText(url);
-        link.setTextColor(Color.parseColor("#8c8e9b"));
-        link.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        link.setMaxLines(1);
-        link.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        root.addView(link);
+        TextView linkView = new TextView(this);
+        linkView.setText(link);
+        linkView.setTextColor(Color.parseColor("#8c8e9b"));
+        linkView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        linkView.setMaxLines(1);
+        linkView.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        root.addView(linkView);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setPadding(0, dp(10), 0, 0);
-        addPick(row, "Video",  new String[]{"video"});
-        addPick(row, "Audio",  new String[]{"audio"});
-        addPick(row, "Rasm",   new String[]{"photos"});
-        addPick(row, "Hikoya", new String[]{"stories"});
+        addPick(row, "Video", "video");
+        addPick(row, "Audio", "audio");
+        addPick(row, "Rasm", "photos");
+        addPick(row, "Hikoya", "stories");
         root.addView(row);
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -111,15 +132,20 @@ public class ShareOverlayService extends Service {
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         lp.y = dp(64);
-        lp.x = dp(12);
-        lp.width = Math.min(dp(360), wm.getDefaultDisplay().getWidth() - dp(24));
+        lp.width = Math.min(dp(360), Math.max(dp(240),
+                getResources().getDisplayMetrics().widthPixels - dp(24)));
 
         card = root;
-        try { wm.addView(card, lp); }
-        catch (Exception e) { Toast.makeText(this, "Overlay ochilmadi", Toast.LENGTH_SHORT).show(); stopSelf(); }
+        try {
+            wm.addView(card, lp);
+        } catch (Exception e) {
+            Toast.makeText(this, "Mini-oycha xatosi: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            card = null;
+            stopSelf();
+        }
     }
 
-    private void addPick(LinearLayout row, final String label, final String[] mode) {
+    private void addPick(LinearLayout row, final String label, final String mode) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
@@ -134,17 +160,17 @@ public class ShareOverlayService extends Service {
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         lp.leftMargin = dp(4); lp.rightMargin = dp(4);
         b.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { onPick(mode[0]); } });
+            @Override public void onClick(View v) { onPick(mode); } });
         row.addView(b, lp);
     }
 
     private void onPick(final String mode) {
-        final String url = ((TextView) ((LinearLayout) card).getChildAt(1)).getText().toString();
         Toast.makeText(this, "Boshlanmoqda…", Toast.LENGTH_SHORT).show();
+        final String url = link;
         new Thread(new Runnable() {
             @Override public void run() {
                 final String msg = fire(url, mode);
-                mainHandler.post(new Runnable() {
+                main.post(new Runnable() {
                     @Override public void run() {
                         Toast.makeText(ShareOverlayService.this, msg, Toast.LENGTH_LONG).show();
                         if (msg.startsWith("✓")) stopSelf();
@@ -153,8 +179,6 @@ public class ShareOverlayService extends Service {
             }
         }).start();
     }
-
-    private final android.os.Handler mainHandler = new android.os.Handler(getMainLooper());
 
     /** One POST to the local engine. Returns a short Uzbek result line. */
     private String fire(String url, String mode) {
@@ -171,7 +195,8 @@ public class ShareOverlayService extends Service {
             HttpURLConnection c = (HttpURLConnection) new URL(baseUrl + path).openConnection();
             c.setRequestMethod("POST");
             c.setRequestProperty("Content-Type", "application/json");
-            c.setConnectTimeout(8000); c.setReadTimeout(mode.equals("photos") || mode.equals("stories") ? 120000 : 15000);
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(("photos".equals(mode) || "stories".equals(mode)) ? 120000 : 15000);
             c.setDoOutput(true);
             OutputStream os = c.getOutputStream();
             os.write(body.getBytes("UTF-8")); os.close();
@@ -187,7 +212,7 @@ public class ShareOverlayService extends Service {
             if (j.optBoolean("ok")) return "✓ " + j.optInt("count") + " ta saqlandi";
             return "✕ " + j.optString("error", "topilmadi");
         } catch (Exception e) {
-            return "✕ Server javob bermadi (ilovani oching)";
+            return "✕ Server javob bermadi — ilovani bir marta oching";
         }
     }
 
