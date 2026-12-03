@@ -459,7 +459,7 @@ $("act-hikoya").addEventListener("click", () => setHomeMode("stories"));
 function goLibraryKind(kind) {
   state.libKind = kind;
   goTab("library");
-  ["video", "audio", "photos", "stories"].forEach((k) => {
+  ["video", "audio", "photos", "stories", "gif"].forEach((k) => {
     const b = $("seg-" + k); if (b) b.setAttribute("aria-pressed", k === kind ? "true" : "false");
   });
   moveSegInd();
@@ -1540,7 +1540,7 @@ function swapList() {
 function pickKind(kind) {
   if (state.libKind === kind) return;
   state.libKind = kind;
-  ["video", "audio", "photos", "stories"].forEach((k) => {
+  ["video", "audio", "photos", "stories", "gif"].forEach((k) => {
     const b = $("seg-" + k);
     if (b) b.setAttribute("aria-pressed", k === kind ? "true" : "false");
   });
@@ -1552,6 +1552,7 @@ $("seg-video").addEventListener("click", () => pickKind("video"));
 $("seg-audio").addEventListener("click", () => pickKind("audio"));
 $("seg-photos").addEventListener("click", () => pickKind("photos"));
 $("seg-stories").addEventListener("click", () => pickKind("stories"));
+$("seg-gif").addEventListener("click", () => pickKind("gif"));
 
 /* ---------- in-app player ---------- */
 let lastFocus = null;

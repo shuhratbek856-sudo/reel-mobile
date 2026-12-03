@@ -154,11 +154,12 @@ svg { display: block; flex: none; }
 /* ---- animated backdrop — soft drifting glows ----------------------------
    radial-gradient fades itself, so no blur() filter: far cheaper per frame
    on phones. Kept visible (the old near-infinite fade made them vanish). */
-.bg-motion { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
-  /* FLAT theme background across the whole viewport - no gradient, no color-mix.
-     (An earlier colour-mix radial silently failed on some engines and left a hard
-     darker edge = the "black wall".) The drifting blobs below add the glow on top,
-     and because they are soft radial gradients there is never a sharp boundary. */
+.bg-motion { position: fixed; inset: 0 -8vw; z-index: 0; overflow: hidden; pointer-events: none;
+  /* The blob field gets a subtle horizontal parallax (translateX up to ±4.5vw).
+     A position:fixed layer with inset:0 would then slide and expose a hard
+     ~100px BLACK gutter on the opposite edge - that was the "black wall" at the
+     screen sides. Overscanning the layer by 8vw (> the max shift) means the
+     drift can never uncover an edge. FLAT theme background, no color-mix. */
   background: var(--bg);
 }
 .blob {

@@ -607,14 +607,18 @@ def list_files(ext_set: set[str], kind: str = "video") -> list[dict]:
         if not entry.is_file() or entry.name.startswith("."):
             continue
         is_story = entry.name.startswith("hikoya_")
+        ext = entry.suffix[1:].lower()
         if kind == "stories":
             if not is_story:
                 continue
-        else:
-            if entry.suffix[1:].lower() not in ext_set:
+        elif kind == "gif":
+            if ext != "gif":
                 continue
-            if kind == "photos" and is_story:
-                continue  # story media lives in its own tab
+        else:
+            if ext not in ext_set:
+                continue
+            if kind == "photos" and (is_story or ext == "gif"):
+                continue  # stories and GIFs live in their own tabs
         if INTERMEDIATE_RE.search(entry.stem):
             continue
         try:
@@ -1110,7 +1114,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/library":
             kind = parse_qs(urlsplit(self.path).query).get("kind", ["video"])[0]
             exts = {"audio": AUDIO_EXTENSIONS, "photos": IMAGE_EXTENSIONS,
-                    "stories": IMAGE_EXTENSIONS | MEDIA_EXTENSIONS}.get(kind, MEDIA_EXTENSIONS)
+                    "stories": IMAGE_EXTENSIONS | MEDIA_EXTENSIONS,
+                    "gif": {"gif"}}.get(kind, MEDIA_EXTENSIONS)
             return self._json({"files": list_files(exts, kind), "dir": str(DOWNLOAD_DIR)})
         return self._json({"error": "not found"}, 404)
 
