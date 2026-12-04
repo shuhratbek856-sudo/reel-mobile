@@ -147,7 +147,9 @@ const TAB_ORDER = ["home", "jobs", "library", "settings"];
 function show(view) {
   state.view = view;
   if (view === "done") state.viewDoneUnseen = false;
-  for (const v of VIEWS) $("view-" + v).classList.toggle("on", v === view);
+  vt(() => {
+    for (const v of VIEWS) $("view-" + v).classList.toggle("on", v === view);
+  });
   $("back").hidden = view !== "video";
   paintJobs();
   const tab = VIEW_TAB[view];
@@ -1011,7 +1013,7 @@ async function syncServerJobs() {
   } catch { /* server not reachable yet */ }
 }
 // Coming back from Instagram without a reload should still pick up overlay jobs.
-document.addEventListener("visibilitychange", () => { if (!document.hidden) syncServerJobs(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { syncServerJobs(); refreshIgStatus(); } });
 
 function capStatusText(it) {
   switch (it.status) {
@@ -2117,10 +2119,10 @@ async function makeFrame() {
 async function makeGif() {
   if (!P.name || !P.el) return;
   closeMenu();
-  toast("◐ GIF yasilmoqda…");
+  toast("◐ GIF yasilmoqda (eng qiziqarli joy)…");
   try {
-    const r = await api.post("/api/gif", { file: P.name, start: 0, dur: 5 });
-    if (r.ok) openMediaPreview(r.name, "GIF tayyor");
+    const r = await api.post("/api/gif", { file: P.name, mode: "smart", dur: 5 });
+    if (r.ok) { openMediaPreview(r.name, "GIF tayyor · " + (r.start != null ? r.start + "s dan" : "")); }
     else toast("✕ GIF: " + (r.error || "xato"));
   } catch (ex) { toast("✕ GIF: " + ex.message); }
 }

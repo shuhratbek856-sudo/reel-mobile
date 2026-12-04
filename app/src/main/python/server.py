@@ -172,6 +172,48 @@ def run_ffmpeg(args: list[str], timeout: int = 120) -> tuple[int, str]:
         return 1, str(exc)[:300]
 
 
+def _ff_info(args: list[str], timeout: int = 90) -> tuple[int, str]:
+    """Run ffmpeg with info logging so showinfo/scene output is captured."""
+    try:
+        cp = subprocess.run([ffmpeg_bin(), "-hide_banner", "-loglevel", "info", *args],
+                            capture_output=True, text=True, timeout=timeout)
+        return cp.returncode, (cp.stderr or "")
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return 1, str(exc)
+
+
+def media_duration(path) -> float:
+    try:
+        cp = subprocess.run([ffmpeg_bin("ffprobe"), "-v", "error",
+                             "-show_entries", "format=duration",
+                             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+                            capture_output=True, text=True, timeout=20)
+        return float(cp.stdout.strip())
+    except (ValueError, OSError, subprocess.TimeoutExpired):
+        return 0.0
+
+
+def smart_gif_start(src, win: float = 5.0, scan_limit: float = 240.0) -> float:
+    """Pick the most dynamic `win`-second window via ffmpeg scene-change density.
+    Falls back to 25% into the video (skips the usually static intro) if no cuts."""
+    dur = media_duration(src)
+    if dur <= win:
+        return 0.0
+    scan = min(dur, scan_limit)
+    rc, err = _ff_info(["-ss", "0", "-t", str(scan), "-i", str(src),
+                        "-vf", "select=gt(scene\\,0.3),showinfo",
+                        "-an", "-f", "null", "-"], timeout=120)
+    times = [float(m) for m in re.findall(r"pts_time:([0-9.]+)", err)]
+    if not times:
+        return round(dur * 0.25, 1)
+    best_start, best_count = times[0], 0
+    for t in times:
+        c = sum(1 for x in times if t <= x < t + win)
+        if c > best_count:
+            best_count, best_start = c, t
+    return round(max(0.0, min(best_start, max(0.0, dur - win))), 1)
+
+
 _FF_OK: bool | None = None
 _FF_INFO: dict = {}
 
@@ -1607,10 +1649,17 @@ class Handler(BaseHTTPRequestHandler):
                 stamp = int(time.time() * 1000) % 100000000
                 if path == "/api/gif":
                     try:
-                        start = max(0.0, float(body.get("start", 0) or 0))
                         dur = min(15.0, max(1.0, float(body.get("dur", 5) or 5)))
                     except (TypeError, ValueError):
-                        return self._json({"error": "start/dur son bo'lishi kerak"}, 400)
+                        return self._json({"error": "dur son bo'lishi kerak"}, 400)
+                    mode = str(body.get("mode", "smart") or "smart")
+                    if mode == "smart":
+                        start = smart_gif_start(src, win=dur)
+                    else:
+                        try:
+                            start = max(0.0, float(body.get("start", 0) or 0))
+                        except (TypeError, ValueError):
+                            start = 0.0
                     out = DOWNLOAD_DIR / f"{src.stem[:60]}_gif{stamp}.gif"
                     tmp = DOWNLOAD_DIR / f".{src.stem[:60]}_gif{stamp}.part.gif"  # hidden until done
                     vf = ("fps=15,scale=560:-1:flags=lanczos,split[s0][s1];"
@@ -1638,6 +1687,7 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError as exc:
                     return self._json({"error": str(exc)[:200]}, 500)
                 return self._json({"ok": True, "name": out.name,
+                                   "start": round(start, 1),
                                    "src": "/media/" + quote(out.name)})
             return self._json({"error": "not found"}, 404)
         except Exception as exc:  # noqa: BLE001

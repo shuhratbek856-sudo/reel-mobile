@@ -472,9 +472,9 @@ h1.h1--sm { font-size: 24px; }
   transition: transform var(--duration-spring) var(--ease-spring), width var(--duration-spring) var(--ease-spring), height var(--duration-slide) var(--ease-out), background-color var(--duration-slow) var(--ease-out); }
 .ha-ind.no-anim { transition: none; }
 /* Instagram session row (Rasm mode) */
-.ig-row { display: flex; align-items: center; gap: 10px; margin: -4px 0 12px; padding: 10px 14px; border-radius: var(--radius-lg); background: var(--accent-muted); }
-.ig-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted); flex: none; }
-.ig-row.on .ig-dot { background: #2fbf5f; }
+.ig-row { display: flex; align-items: center; gap: 10px; margin: 6px 0 12px; padding: 10px 14px; border-radius: var(--radius-lg); background: var(--accent-muted); }
+.ig-row .btn { flex: none; }
+.ig-row .btn:hover { transform: none; }
 .ig-status { font-size: 13px; color: var(--text); flex: 1; }
 .log-box { margin: 8px 0; padding: 10px 12px; max-height: 180px; overflow: auto; border-radius: var(--radius-md); background: var(--panel-soft); color: var(--text-muted); font: 11px/1.5 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 .fmt-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; margin: 8px 0; padding: 4px; border-radius: var(--radius-md); background: var(--panel-soft); }
