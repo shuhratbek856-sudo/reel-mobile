@@ -1,19 +1,28 @@
 package com.reel.mobile;
 
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.animation.AccelerateDecelerateInterpolator;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -27,19 +36,29 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 
 /**
- * A tiny floating card shown over the app the user shared from (Instagram...).
- * It talks straight to the on-device server (127.0.0.1:PORT) - no WebView needed.
- * Feedback is drawn INSIDE the card (a status line), because Android suppresses
- * Toasts from a background app - the card is already on screen, so it is always
- * visible. Video/Audio jobs are polled so the user sees real progress.
+ * A polished floating mini-window shown over the app the user shared from.
+ * Talks straight to the on-device server (127.0.0.1:PORT). It has clear visual
+ * STAGES - choose -> progress (ring %) -> success (check) / error - all drawn
+ * inside the card (Android suppresses toasts for background apps). Draggable,
+ * scale-in animated.
  */
 public class ShareOverlayService extends Service {
 
+    private static final int STAGE_CHOOSE = 0, STAGE_WORK = 1, STAGE_DONE = 2, STAGE_ERR = 3;
+
     private WindowManager wm;
     private View card;
-    private TextView statusView;
+    private WindowManager.LayoutParams lp;
     private String baseUrl = "http://127.0.0.1:8787";
     private String link = "";
+
+    private LinearLayout chooseBox, workBox, resultBox;
+    private Ring ring;
+    private TextView workLabel, resultTitle, resultSub;
+    private Button actRetry, actOpen;
+    private int stage = STAGE_CHOOSE;
+    private volatile boolean cancelled = false;
+
     private final Handler main = new Handler(Looper.getMainLooper());
 
     @Override public IBinder onBind(Intent i) { return null; }
@@ -60,95 +79,190 @@ public class ShareOverlayService extends Service {
         return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
                 getResources().getDisplayMetrics());
     }
+    private int sp(float v) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v,
+                getResources().getDisplayMetrics());
+    }
 
     private void show() {
         wm = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         if (wm == null) { stopSelf(); return; }
+        cancelled = false;
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.parseColor("#1c1e28"));
-        bg.setCornerRadius(dp(18));
-        bg.setStroke(dp(1), Color.parseColor("#2b2c36"));
+        bg.setCornerRadius(dp(22));
+        bg.setStroke(dp(1), Color.parseColor("#33353f"));
         root.setBackground(bg);
-        root.setPadding(dp(14), dp(12), dp(14), dp(12));
+        root.setPadding(dp(18), dp(14), dp(18), dp(16));
 
+        // header (drag handle)
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(this);
+        GradientDrawable dd = new GradientDrawable();
+        dd.setColor(Color.parseColor("#ececf1")); dd.setShape(GradientDrawable.OVAL);
+        dot.setBackground(dd);
+        head.addView(dot, new LinearLayout.LayoutParams(dp(12), dp(12)));
         TextView title = new TextView(this);
-        title.setText("Reel — yuklab olish");
+        title.setText("  Reel — yuklab olish");
         title.setTextColor(Color.parseColor("#f5f5f8"));
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
         head.addView(title, new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Button x = new Button(this);
-        x.setText("✕");
-        x.setTextColor(Color.parseColor("#a2a3b1"));
-        x.setBackgroundColor(Color.TRANSPARENT);
-        x.setMinWidth(dp(36)); x.setMinimumWidth(dp(36)); x.setMinHeight(dp(36));
+        Button x = pillButton("✕", Color.parseColor("#2b2d38"), Color.parseColor("#a2a3b1"));
         x.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { stopSelf(); } });
         head.addView(x);
         root.addView(head);
+        makeDraggable(head, root);
 
         TextView linkView = new TextView(this);
         linkView.setText(link);
         linkView.setTextColor(Color.parseColor("#8c8e9b"));
-        linkView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        linkView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         linkView.setMaxLines(1);
         linkView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        root.addView(linkView);
-
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(0, dp(10), 0, 0);
-        addPick(row, "Video", "video");
-        addPick(row, "Audio", "audio");
-        addPick(row, "Rasm", "photos");
-        addPick(row, "Hikoya", "stories");
-        root.addView(row);
-
-        statusView = new TextView(this);
-        statusView.setText("Turini tanlang");
-        statusView.setTextColor(Color.parseColor("#a2a3b1"));
-        statusView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        sp.topMargin = dp(10);
-        root.addView(statusView, sp);
+        llp.topMargin = dp(8);
+        root.addView(linkView, llp);
 
-        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
+        // CHOOSE stage
+        chooseBox = new LinearLayout(this);
+        chooseBox.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams cblp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cblp.topMargin = dp(16);
+        addPick(chooseBox, "Video", "video");
+        addPick(chooseBox, "Audio", "audio");
+        addPick(chooseBox, "Rasm", "photos");
+        addPick(chooseBox, "Hikoya", "stories");
+        root.addView(chooseBox, cblp);
+
+        // WORK stage
+        workBox = new LinearLayout(this);
+        workBox.setOrientation(LinearLayout.VERTICAL);
+        workBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wlp.topMargin = dp(16);
+        ring = new Ring(this);
+        ring.setId(0);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(dp(128), dp(128));
+        rlp.gravity = Gravity.CENTER_HORIZONTAL;
+        workBox.addView(ring, rlp);
+        workLabel = new TextView(this);
+        workLabel.setText("Yuklanmoqda…");
+        workLabel.setTextColor(Color.parseColor("#f5f5f8"));
+        workLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        LinearLayout.LayoutParams wllp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        wllp.topMargin = dp(12); wllp.gravity = Gravity.CENTER_HORIZONTAL;
+        workBox.addView(workLabel, wllp);
+        Button cancel = pillButton("Bekor qilish", Color.parseColor("#2b2d38"), Color.parseColor("#a2a3b1"));
+        cancel.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { cancelled = true; stopSelf(); } });
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = dp(12); clp.gravity = Gravity.CENTER_HORIZONTAL;
+        workBox.addView(cancel, clp);
+        workBox.setVisibility(View.GONE);
+        root.addView(workBox, wlp);
+
+        // RESULT stage (done / error)
+        resultBox = new LinearLayout(this);
+        resultBox.setOrientation(LinearLayout.VERTICAL);
+        resultBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams rblp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rblp.topMargin = dp(16);
+        resultTitle = new TextView(this);
+        resultTitle.setTextColor(Color.parseColor("#f5f5f8"));
+        resultTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        resultTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        resultTitle.setGravity(Gravity.CENTER);
+        resultBox.addView(resultTitle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        resultSub = new TextView(this);
+        resultSub.setTextColor(Color.parseColor("#a2a3b1"));
+        resultSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        resultSub.setGravity(Gravity.CENTER);
+        resultSub.setMaxLines(3);
+        LinearLayout.LayoutParams rslp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rslp.topMargin = dp(6);
+        resultBox.addView(resultSub, rslp);
+        LinearLayout rrow = new LinearLayout(this);
+        rrow.setOrientation(LinearLayout.HORIZONTAL);
+        rrow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams rrlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rrlp.topMargin = dp(14);
+        actOpen = pillButton("Kutubxona", Color.parseColor("#ececf1"), Color.parseColor("#17171d"));
+        actOpen.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openApp(); } });
+        rrow.addView(actOpen);
+        actRetry = pillButton("Qayta urinish", Color.parseColor("#2b2d38"), Color.parseColor("#a2a3b1"));
+        actRetry.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toStage(STAGE_CHOOSE); }
+        });
+        actRetry.setVisibility(View.GONE);
+        rrow.addView(actRetry, ml(dp(10), 0, 0, 0));
+        resultBox.addView(rrow, rrlp);
+        resultBox.setVisibility(View.GONE);
+        root.addView(resultBox, rblp);
+
+        lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.y = dp(64);
-        lp.width = Math.min(dp(360), Math.max(dp(240),
-                getResources().getDisplayMetrics().widthPixels - dp(24)));
+        lp.y = dp(48);
+        lp.width = Math.min(dp(420), Math.max(dp(300),
+                getResources().getDisplayMetrics().widthPixels - dp(28)));
 
         card = root;
         try {
             wm.addView(card, lp);
-        } catch (Exception e) {
-            card = null;
-            stopSelf();
-        }
+            // scale-in "wow"
+            card.setScaleX(0.85f); card.setScaleY(0.85f); card.setAlpha(0f);
+            card.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(260)
+                    .setInterpolator(new AccelerateDecelerateInterpolator()).start();
+        } catch (Exception e) { card = null; stopSelf(); }
+    }
+
+    private LinearLayout.LayoutParams ml(int l, int t, int r, int b) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.setMargins(l, t, r, b); return p;
+    }
+
+    private Button pillButton(String text, int bgc, int tc) {
+        Button b = new Button(this);
+        b.setText(text); b.setAllCaps(false); b.setTextColor(tc);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        b.setPadding(dp(16), dp(10), dp(16), dp(10));
+        GradientDrawable bb = new GradientDrawable();
+        bb.setColor(bgc); bb.setCornerRadius(dp(20));
+        b.setBackground(bb);
+        return b;
     }
 
     private void addPick(LinearLayout row, final String label, final String mode) {
         Button b = new Button(this);
-        b.setText(label);
-        b.setAllCaps(false);
+        b.setText(label); b.setAllCaps(false);
         b.setTextColor(Color.parseColor("#f5f5f8"));
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        b.setPadding(dp(4), 0, dp(4), 0);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        b.setPadding(dp(2), dp(12), dp(2), dp(12));
         GradientDrawable bb = new GradientDrawable();
-        bb.setColor(Color.parseColor("#2b2d38"));
-        bb.setCornerRadius(dp(10));
+        bb.setColor(Color.parseColor("#2b2d38")); bb.setCornerRadius(dp(14));
         b.setBackground(bb);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -158,99 +272,161 @@ public class ShareOverlayService extends Service {
         row.addView(b, lp);
     }
 
-    private void setStatus(final String text) {
+    // ---- stage switching -----------------------------------------------------
+
+    private void toStage(int s) {
+        stage = s;
+        chooseBox.setVisibility(s == STAGE_CHOOSE ? View.VISIBLE : View.GONE);
+        workBox.setVisibility(s == STAGE_WORK ? View.VISIBLE : View.GONE);
+        resultBox.setVisibility((s == STAGE_DONE || s == STAGE_ERR) ? View.VISIBLE : View.GONE);
+        if (card != null) {
+            card.animate().cancel();
+            card.setAlpha(0.6f);
+            card.animate().alpha(1f).setDuration(160).start();
+            relayout();
+        }
+    }
+
+    private void relayout() {
+        if (wm != null && card != null && lp != null) {
+            try { wm.updateViewLayout(card, lp); } catch (Exception ignored) {}
+        }
+    }
+
+    private void setWork(String text) {
         main.post(new Runnable() {
-            @Override public void run() { if (statusView != null) statusView.setText(text); }
+            @Override public void run() { if (workLabel != null) workLabel.setText(text); }
+        });
+    }
+
+    private void setRing(final int pct) {
+        main.post(new Runnable() {
+            @Override public void run() { if (ring != null) ring.animateTo(pct); }
         });
     }
 
     private void onPick(final String mode) {
         final String url = link;
-        setStatus("Boshlanmoqda…");
+        cancelled = false;
+        toStage(STAGE_WORK);
+        setRing(0);
+        setWork("Boshlanmoqda…");
         new Thread(new Runnable() {
             @Override public void run() {
                 if ("photos".equals(mode) || "stories".equals(mode)) {
+                    setWork("Izlanmoqda…");
+                    ring.setIndeterminate(true);
                     String msg = firePhotos(url, mode);
-                    setStatus(msg);
-                    if (msg.startsWith("✓")) main.postDelayed(closeRunnable, 2500);
+                    if (msg.startsWith("✓")) {
+                        int n = msg.replaceAll("[^0-9]", "").isEmpty() ? 0
+                                : Integer.parseInt(msg.replaceAll("[^0-9]", ""));
+                        main.post(resultRunnable(true, "✓ Tayyor", n + " ta saqlandi", false));
+                    } else {
+                        main.post(resultRunnable(false, "Xato", stripLead(msg), true));
+                    }
                     return;
                 }
-                // video / audio: enqueue, then poll the job so progress shows in the card
                 JSONObject j = enqueue(url, mode);
-                if (j == null) { setStatus("✕ Server javob bermadi — ilovani bir marta oching"); return; }
+                if (j == null) { main.post(resultRunnable(false, "Xato", "Server javob bermadi — ilovani oching", true)); return; }
                 String jobId = j.optString("jobId", null);
-                if (jobId == null) {
-                    setStatus(describe(j));   // show the REAL reason, not a generic failure
-                    return;
-                }
+                if (jobId == null) { main.post(resultRunnable(false, "Xato", describe(j), true)); return; }
                 pollJob(jobId);
             }
         }).start();
     }
 
-    /** Turn a server error response into a clear Uzbek line. */
-    private static String describe(JSONObject j) {
-        String err = j.optString("error", "");
-        if (j.optBoolean("duplicate")) return "● Bu allaqachon kutubxonada";
-        if (err.isEmpty()) return "✕ Yuklab bo'lmadi";
-        String low = err.toLowerCase();
-        if (low.contains("login") || low.contains("cookie") || low.contains("private")
-                || low.contains("403") || low.contains("account")) {
-            return "✕ " + err + " — Instagram bo'lsa, avval ilovada 'Kirish' qiling";
-        }
-        return "✕ " + err;
+    private Runnable resultRunnable(final boolean ok, final String title, final String sub, final boolean retry) {
+        return new Runnable() {
+            @Override public void run() {
+                toStage(ok ? STAGE_DONE : STAGE_ERR);
+                resultTitle.setText(title);
+                resultTitle.setTextColor(ok ? Color.parseColor("#57d9a3") : Color.parseColor("#ff7e89"));
+                resultSub.setText(sub);
+                actRetry.setVisibility(retry ? View.VISIBLE : View.GONE);
+                actOpen.setText(ok ? "Kutubxona" : "Ilovada ochish");
+                if (ok) main.postDelayed(closeRunnable, 3200);
+            }
+        };
     }
 
     private final Runnable closeRunnable = new Runnable() {
         @Override public void run() { stopSelf(); }
     };
 
-    /** Poll /api/progress until the job settles; render status in the card. */
+    private static String stripLead(String s) {
+        if (s == null) return "";
+        return s.replaceFirst("^[✓✕●↓○\\s]+", "").trim();
+    }
+
+    private void openApp() {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("reel://library"));
+            i.setPackage(getPackageName());
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                Intent i = new Intent(this, MainActivity.class);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Exception ignored) {}
+        }
+        stopSelf();
+    }
+
+    /** Turn a server error response into a clear Uzbek line. */
+    private static String describe(JSONObject j) {
+        String err = j.optString("error", "");
+        if (j.optBoolean("duplicate")) return "Bu allaqachon kutubxonada";
+        if (err.isEmpty()) return "Yuklab bo'lmadi";
+        String low = err.toLowerCase();
+        if (low.contains("login") || low.contains("cookie") || low.contains("private")
+                || low.contains("403") || low.contains("account")) {
+            return err + " — Instagram bo'lsa, avval ilovada 'Kirish' qiling";
+        }
+        return err;
+    }
+
+    // ---- HTTP ----------------------------------------------------------------
+
     private void pollJob(String jobId) {
-        for (int i = 0; i < 600; i++) {
+        ring.setIndeterminate(false);
+        for (int i = 0; i < 900; i++) {
+            if (cancelled) return;
             JSONObject p = getJson("/api/progress?job=" + jobId);
-            if (p == null) { setStatus("✕ Holat olinmadi"); return; }
+            if (p == null) { main.post(resultRunnable(false, "Xato", "Holat olinmadi", true)); return; }
             String st = p.optString("status", "");
             if ("downloading".equals(st) || "queued".equals(st) || "processing".equals(st)) {
                 double pct = p.optDouble("percent", -1);
-                setStatus(pct >= 0 ? ("● " + Math.round(pct) + "%") : "● Yuklanmoqda…");
+                if (pct >= 0) setRing((int) pct);
+                setWork("processing".equals(st) ? "Birlashtirilmoqda…" : "Yuklanmoqda…");
             } else if ("done".equals(st)) {
-                setStatus("✓ Tayyor: " + shortName(p.optString("file", p.optString("title", ""))));
-                main.postDelayed(closeRunnable, 2500);
+                setRing(100);
+                final String f = shortName(p.optString("file", p.optString("title", "")));
+                main.post(resultRunnable(true, "✓ Tayyor", f, false));
                 return;
             } else if ("cancelled".equals(st)) {
-                setStatus("○ Bekor qilindi"); return;
+                main.post(resultRunnable(false, "Bekor qilindi", "", true)); return;
             } else if ("error".equals(st)) {
-                setStatus("✕ " + p.optString("error", "xato")); return;
+                main.post(resultRunnable(false, "Xato", p.optString("error", "yuklab bo'lmadi"), true)); return;
             }
-            try { Thread.sleep(1000); } catch (InterruptedException e) { return; }
+            try { Thread.sleep(700); } catch (InterruptedException e) { return; }
         }
     }
 
-    private static String shortName(String s) {
-        if (s == null) return "";
-        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
-        if (slash >= 0) s = s.substring(slash + 1);
-        return s.length() > 26 ? s.substring(0, 25) + "…" : s;
-    }
-
-    /** POST /api/download; returns the parsed server response (or null if unreachable). */
     private JSONObject enqueue(String url, String mode) {
         String preset = "audio".equals(mode) ? "mp3" : "best";
         String body = "{\"url\":\"" + esc(url) + "\",\"preset\":\"" + preset + "\",\"opts\":{}}";
         return postJson("/api/download", body);
     }
 
-    /** photos/stories are synchronous; returns a short Uzbek result line. */
     private String firePhotos(String url, String mode) {
         String body = "{\"url\":\"" + esc(url) + "\",\"kind\":\"" + mode + "\"}";
         JSONObject j = postJson("/api/photos", body);
-        if (j == null) return "✕ Server javob bermadi — ilovani bir marta oching";
-        if (j.optBoolean("ok")) return "✓ " + j.optInt("count") + " ta saqlandi";
+        if (j == null) return "✕ Server javob bermadi";
+        if (j.optBoolean("ok")) return "✓ " + j.optInt("count") + " saqlandi";
         return "✕ " + j.optString("error", "topilmadi");
     }
-
-    // ---- tiny HTTP helpers ---------------------------------------------------
 
     private JSONObject getJson(String path) {
         try {
@@ -279,7 +455,6 @@ public class ShareOverlayService extends Service {
     private static String esc(String s) {
         return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
     }
-
     private static String readAll(InputStream in) throws Exception {
         if (in == null) return "";
         ByteArrayOutputStream o = new ByteArrayOutputStream();
@@ -288,10 +463,104 @@ public class ShareOverlayService extends Service {
         in.close();
         return o.toString("UTF-8");
     }
+    private static String shortName(String s) {
+        if (s == null) return "";
+        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        if (slash >= 0) s = s.substring(slash + 1);
+        return s.length() > 34 ? s.substring(0, 33) + "…" : s;
+    }
+
+    // ---- drag ----------------------------------------------------------------
+
+    private void makeDraggable(final View handle, final View whole) {
+        handle.setOnTouchListener(new View.OnTouchListener() {
+            float dx, dy; boolean moved;
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        dx = e.getRawX() - lp.x; dy = e.getRawY() - lp.y; moved = false; return true;
+                    case MotionEvent.ACTION_MOVE:
+                        lp.x = (int) (e.getRawX() - dx);
+                        lp.y = (int) (e.getRawY() - dy);
+                        moved = true;
+                        relayout();
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        return moved; // swallow click if we dragged
+                    default: return false;
+                }
+            }
+        });
+    }
 
     @Override public void onDestroy() {
         if (wm != null && card != null) { try { wm.removeView(card); } catch (Exception ignored) {} }
         card = null;
         super.onDestroy();
+    }
+
+    /** A determinate progress ring with a big % in the middle. */
+    static class Ring extends View {
+        private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint arc = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int pct = 0, shown = 0;
+        private boolean indeterminate = false;
+        private float spin = 0f;
+        private ValueAnimator anim;
+
+        Ring(Context c) {
+            super(c);
+            track.setStyle(Paint.Style.STROKE); track.setStrokeWidth(dp(c, 10));
+            track.setColor(Color.parseColor("#2b2d38"));
+            arc.setStyle(Paint.Style.STROKE); arc.setStrokeWidth(dp(c, 10));
+            arc.setStrokeCap(Paint.Cap.ROUND); arc.setColor(Color.parseColor("#ececf1"));
+            text.setColor(Color.parseColor("#f5f5f8")); text.setTextAlign(Paint.Align.CENTER);
+            text.setTextSize(sp(c, 30)); text.setFakeBoldText(true);
+        }
+        private static float dp(Context c, float v) {
+            return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, c.getResources().getDisplayMetrics());
+        }
+        private static float sp(Context c, float v) {
+            return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, c.getResources().getDisplayMetrics());
+        }
+        void setIndeterminate(boolean b) {
+            indeterminate = b;
+            if (b) {
+                if (spinAnim == null) {
+                    spinAnim = ObjectAnimator.ofFloat(this, "spin", 0f, 360f);
+                    spinAnim.setDuration(1000); spinAnim.setRepeatCount(ValueAnimator.INFINITE);
+                    spinAnim.setInterpolator(new android.view.animation.LinearInterpolator());
+                }
+                spinAnim.start();
+            } else if (spinAnim != null) { spinAnim.cancel(); }
+            invalidate();
+        }
+        private ObjectAnimator spinAnim;
+        public void setSpin(float s) { spin = s; invalidate(); }
+        void animateTo(int target) {
+            pct = target;
+            if (anim != null) anim.cancel();
+            anim = ValueAnimator.ofInt(shown, target).setDuration(300);
+            anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+                @Override public void onAnimationUpdate(ValueAnimator a) {
+                    shown = (int) a.getAnimatedValue(); invalidate();
+                }
+            });
+            anim.start();
+        }
+        @Override protected void onDraw(Canvas cv) {
+            float cx = getWidth() / 2f, cy = getHeight() / 2f;
+            float r = Math.min(cx, cy) - dp(getContext(), 8);
+            RectF box = new RectF(cx - r, cy - r, cx + r, cy + r);
+            cv.drawArc(box, 0, 360, false, track);
+            if (indeterminate) {
+                cv.drawArc(box, spin, 90, false, arc);
+            } else {
+                float sweep = 360f * shown / 100f;
+                cv.drawArc(box, -90, sweep, false, arc);
+                cv.drawText(shown + "%", cx, cy + dp(getContext(), 11), text);
+            }
+        }
     }
 }
