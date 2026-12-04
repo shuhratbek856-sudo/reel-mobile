@@ -661,6 +661,203 @@ def search_query(q: str, n: int = 18) -> dict:
     return {"ok": True, "results": out}
 
 
+def edit_media(file: str, p: dict) -> dict:
+    """Mini montage: chain ffmpeg filters (trim, speed, scale, crop, rotate,
+    drawtext) into one pass. Returns {ok,name,src} or {error}."""
+    src = resolve_media(file)
+    if src is None:
+        return {"error": "Fayl topilmadi"}
+    if not ffmpeg_available():
+        return {"error": "Montaj uchun ffmpeg kerak (holat: Sozlamalar→ffmpeg)"}
+    stamp = int(time.time() * 1000) % 100000000
+    out = DOWNLOAD_DIR / f"{src.stem[:50]}_edit{stamp}.mp4"
+    vf: list[str] = []
+    pre: list[str] = []
+    try:
+        if p.get("start") is not None or p.get("end") is not None:
+            s = max(0.0, float(p.get("start", 0) or 0))
+            pre += ["-ss", str(s)]
+            if p.get("end") is not None:
+                e = max(s + 0.5, float(p.get("end") or 0))
+                pre += ["-t", str(e - s)]
+        f = p.get("speed")
+        if f not in (None, "", 0):
+            fv = min(2.0, max(0.5, float(f)))
+            vf.append(f"setpts=PTS/{fv}")
+        if p.get("rotate") in (90, 180, 270, "90", "180", "270"):
+            rot = int(p["rotate"])
+            vf.append({90: "transpose=1", 180: "transpose=2,transpose=2",
+                       270: "transpose=2"}[rot])
+        if p.get("crop"):
+            cw, ch = int(p["crop"].get("w", 0) or 0), int(p["crop"].get("h", 0) or 0)
+            if cw > 0 and ch > 0:
+                vf.append(f"crop={cw}:{ch}:{p['crop'].get('x', 0) or 0}:{p['crop'].get('y', 0) or 0}")
+        if p.get("width"):
+            w = max(2, int(p["width"]))
+            vf.append(f"scale={w}:-2")
+        if p.get("text"):
+            safe = re.sub(r"[\\':\[\],;]", "", str(p["text"]))[:60]
+            vf.append(f"drawtext=text='{safe}':fontcolor=white:fontsize=24:"
+                      f"box=1:boxcolor=black@0.5:boxborderw=8:x=(w-text_w)/2:y=h-th-20")
+    except (TypeError, ValueError):
+        return {"error": "Parametr xato"}
+    if not vf:
+        return {"error": "Hech qanday o'zgartirish tanlanmadi"}
+    chain = ",".join(vf)
+    has_speed = p.get("speed") not in (None, "", 0)
+    if has_speed:
+        fv = min(2.0, max(0.5, float(p["speed"])))
+        fc = f"[0:v]{chain}[v];[0:a]atempo={fv}[a]"
+        maps = ["-map", "[v]", "-map", "[a]"]
+    else:
+        fc = f"[0:v]{chain}[v]"
+        maps = ["-map", "[v]", "-map", "0:a?"]
+    args = ["-y", *pre, "-i", str(src), "-filter_complex", fc, *maps,
+            "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(out)]
+    rc, err = run_ffmpeg(args, timeout=600)
+    if rc != 0 or not out.is_file() or out.stat().st_size < 128:
+        try:
+            out.unlink()
+        except OSError:
+            pass
+        return {"error": (err or "ffmpeg xato")[:300]}
+    return {"ok": True, "name": out.name, "src": "/media/" + quote(out.name)}
+
+
+def _translate_srt(text: str, target: str) -> str:
+    """Best-effort: translate each subtitle line via Google's free endpoint."""
+    def tr(line: str) -> str:
+        if not line.strip():
+            return line
+        try:
+            q = quote(line)
+            u = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={target}&dt=t&q={q}"
+            req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=12) as r:
+                data = json.loads(r.read().decode("utf-8", "replace"))
+            return "".join(seg[0] for seg in (data[0] or []) if seg and seg[0]) or line
+        except Exception:  # noqa: BLE001
+            return line
+    out_lines = []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not s or s.isdigit() or "-->" in s:
+            out_lines.append(ln)
+        else:
+            out_lines.append(tr(ln))
+    return "\n".join(out_lines)
+
+
+def subtitle_for(url: str, lang: str = "en", translate_to: str = "") -> dict:
+    """Fetch (auto) subtitles for a URL as .srt; optionally machine-translate them."""
+    import yt_dlp  # local: honours engine hot-update
+    lang = (lang or "en")[:8]
+    opts = {
+        "quiet": True, "no_warnings": True, "skip_download": True,
+        "writesubtitles": True, "writeautomaticsub": True,
+        "sub_langs": f"{lang},en.*,auto", "sub_format": "srt/best",
+        "outtmpl": str(DOWNLOAD_DIR / "sub_%(id).10B.%(ext)s"),
+    }
+    ck = DATA / "cookies.txt"
+    if ck.exists():
+        opts["cookiefile"] = str(ck)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[:200]}
+    vid = str(info.get("id", ""))[:10] if info else ""
+    cands = sorted(DOWNLOAD_DIR.glob(f"sub_{vid}*"))
+    cands = [c for c in cands if c.suffix.lower() in (".srt", ".vtt")]
+    if not cands:
+        return {"ok": False, "error": "Subtitr topilmadi (saytda yo'q yoki tarjima kerak)"}
+    srt = cands[0]
+    name = srt.name
+    if translate_to:
+        try:
+            txt = srt.read_text(encoding="utf-8", errors="replace")
+            tr = _translate_srt(txt, translate_to[:8])
+            out = DOWNLOAD_DIR / f"{srt.stem}_{translate_to[:8]}.srt"
+            out.write_text(tr, encoding="utf-8")
+            name = out.name
+        except OSError:
+            pass
+    return {"ok": True, "name": name, "src": "/media/" + quote(name)}
+
+
+UPLOAD_CFG = DATA / "upload.json"
+
+
+def upload_config() -> dict:
+    try:
+        return json.loads(UPLOAD_CFG.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_upload_config(cfg: dict) -> dict:
+    try:
+        UPLOAD_CFG.parent.mkdir(parents=True, exist_ok=True)
+        UPLOAD_CFG.write_text(json.dumps(cfg), encoding="utf-8")
+        return {"ok": True}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)[:120]}
+
+
+def upload_file(file: str, dest: str) -> dict:
+    """Send a saved file to Telegram bot or WebDAV (config in upload.json)."""
+    src = resolve_media(file)
+    if src is None:
+        return {"error": "Fayl topilmadi"}
+    cfg = upload_config()
+    try:
+        data = src.read_bytes()
+    except OSError as exc:
+        return {"error": str(exc)[:120]}
+    if dest == "telegram":
+        tg = cfg.get("telegram") or {}
+        token, chat = str(tg.get("token", "")).strip(), str(tg.get("chat", "")).strip()
+        if not token or not chat:
+            return {"error": "Telegram sozlanmagan (Sozlamalar: token + chat)"}
+        boundary = "----reel" + uuid.uuid4().hex
+        fields = {"chat_id": chat}
+        parts = []
+        for k, v in fields.items():
+            parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+        disp = f'--{boundary}\r\nContent-Disposition: form-data; name="document"; filename="{src.name}"\r\nContent-Type: application/octet-stream\r\n\r\n'.encode()
+        parts += [disp, data, f'\r\n--{boundary}--\r\n'.encode()]
+        body = b"".join(parts)
+        req = urllib.request.Request(f"https://api.telegram.org/bot{token}/sendDocument",
+                                     data=body, method="POST")
+        req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                resp = json.loads(r.read().decode("utf-8", "replace"))
+            if resp.get("ok"):
+                return {"ok": True, "sent": src.name, "to": "Telegram"}
+            return {"error": resp.get("description", "Telegram xatosi")[:200]}
+        except Exception as exc:  # noqa: BLE001
+            return {"error": "Telegram: " + str(exc)[:160]}
+    if dest == "webdav":
+        wd = cfg.get("webdav") or {}
+        url, user, pw = str(wd.get("url", "")).strip(), str(wd.get("user", "")), str(wd.get("pass", ""))
+        if not url:
+            return {"error": "WebDAV sozlanmagan (Sozlamalar: URL/user/parol)"}
+        base = url.rstrip("/")
+        target = f"{base}/{quote(src.name)}"
+        import base64
+        req = urllib.request.Request(target, data=data, method="PUT")
+        if user:
+            tok = base64.b64encode(f"{user}:{pw}".encode()).decode()
+            req.add_header("Authorization", "Basic " + tok)
+        try:
+            with urllib.request.urlopen(req, timeout=180) as r:
+                return {"ok": True, "sent": src.name, "to": "WebDAV", "status": r.status}
+        except Exception as exc:  # noqa: BLE001
+            return {"error": "WebDAV: " + str(exc)[:160]}
+    return {"error": "Noma'lum manzil"}
+
+
 def formats_for(url: str) -> dict:
     """List every downloadable format for a URL (advanced quality control)."""
     import yt_dlp  # local: honours engine hot-update
@@ -1233,12 +1430,31 @@ class Handler(BaseHTTPRequestHandler):
                 if not is_public_http_url(url):
                     return self._json({"error": "Yaroqli havola kerak"}, 400)
                 return self._json(formats_for(url))
+            if path == "/api/subtitle":
+                url = str(body.get("url", "")).strip()
+                if not is_public_http_url(url):
+                    return self._json({"error": "Yaroqli havola kerak"}, 400)
+                return self._json(subtitle_for(url, str(body.get("lang", "en")),
+                                                str(body.get("translate_to", "") or "")))
             if path == "/api/convert":
                 file = str(body.get("file", "")).strip()
                 op = str(body.get("op", "")).strip().lower()
                 if not file or not op:
                     return self._json({"error": "file/op kerak"}, 400)
                 return self._json(convert_media(file, op, body.get("params") or {}))
+            if path == "/api/edit":
+                file = str(body.get("file", "")).strip()
+                if not file:
+                    return self._json({"error": "file kerak"}, 400)
+                return self._json(edit_media(file, body.get("params") or {}))
+            if path == "/api/upload":
+                file = str(body.get("file", "")).strip()
+                dest = str(body.get("dest", "telegram")).strip().lower()
+                if not file:
+                    return self._json({"error": "file kerak"}, 400)
+                return self._json(upload_file(file, dest))
+            if path == "/api/upload/config":
+                return self._json(save_upload_config(body))
             if path == "/api/log":
                 try:
                     if LOG_FILE.is_file():
@@ -1373,6 +1589,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ffmpeg":
             ok = ffmpeg_available()
             return self._json({"available": ok, "location": ffmpeg_opts().get("ffmpeg_location", "")})
+        if path == "/api/upload/config":
+            cfg = upload_config()
+            # never echo secrets back in full
+            mask = lambda s: ("•" * 6 + str(s)[-4:]) if s else ""
+            return self._json({"telegram": bool((cfg.get("telegram") or {}).get("token")),
+                               "webdav": bool((cfg.get("webdav") or {}).get("url")),
+                               "webdav_url": (cfg.get("webdav") or {}).get("url", ""),
+                               "tg_chat": (cfg.get("telegram") or {}).get("chat", "")})
         if path == "/api/log":
             lines = []
             try:

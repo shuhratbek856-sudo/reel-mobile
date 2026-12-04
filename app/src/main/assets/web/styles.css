@@ -484,6 +484,33 @@ h1.h1--sm { font-size: 24px; }
 .fi-id { flex: none; min-width: 44px; font: 12px ui-monospace, monospace; opacity: 0.75; }
 .fi-main { flex: 1; min-width: 0; }
 .fmt-loading { padding: 10px; font-size: 12.5px; color: var(--text-muted); }
+/* montage sheet */
+.edit-form { display: flex; flex-direction: column; gap: 8px; }
+.ef-row { display: flex; align-items: center; gap: 10px; }
+.ef-row > span { flex: none; width: 46%; font-size: 13px; color: var(--text-muted); }
+.ef-row > input, .ef-row > select { flex: 1; min-width: 0; height: 40px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel-soft); color: var(--text); font-size: 14px; }
+/* upload sheet */
+.up-file { font-size: 13px; color: var(--text-muted); word-break: break-all; margin: 0 0 10px; }
+.up-btns { display: flex; gap: 10px; }
+.up-btns .btn { flex: 1; }
+/* accent chips */
+.accent-chips { display: flex; gap: 12px; margin-top: 8px; }
+.accent-dot { width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--line); cursor: pointer; }
+.accent-dot[data-acc="default"] { background: linear-gradient(135deg,#1d1d26,#8b8b96); }
+.accent-dot[data-acc="blue"] { background: #4a86ff; }
+.accent-dot[data-acc="violet"] { background: #8b6bff; }
+.accent-dot[data-acc="green"] { background: #2fbf5f; }
+.accent-dot[data-acc="amber"] { background: #f5a623; }
+.accent-dot.is-on { border-color: var(--text); box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--text); }
+/* onboarding */
+.onboard { position: fixed; inset: 0; z-index: 70; display: grid; place-items: center; background: var(--bg); padding: 24px; }
+.onb-card { max-width: 360px; text-align: center; display: flex; flex-direction: column; gap: 14px; }
+.onb-dots { display: flex; gap: 8px; justify-content: center; }
+.onb-dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--panel-soft); }
+.onb-dots i.on { background: var(--accent); }
+.onb-card h2 { margin: 0; font-size: 22px; color: var(--text); }
+.onb-card p { margin: 0; font-size: 14px; line-height: 1.6; color: var(--text-muted); }
+.onb-nav { display: flex; gap: 10px; justify-content: center; margin-top: 6px; }
 .file-list { display: flex; flex-direction: column; gap: 6px; }
 /* the Video↔Audio switch gets a soft cross-move instead of a hard cut */
 .file-list.swap { animation: list-swap var(--duration-slow) var(--ease-out) both; }

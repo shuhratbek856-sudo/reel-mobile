@@ -65,6 +65,7 @@
             <button class="ha-btn" id="act-rasm" type="button" aria-pressed="false">Rasm</button>
             <button class="ha-btn" id="act-hikoya" type="button" aria-pressed="false">Hikoya</button>
             <button class="ha-btn" id="act-search" type="button" aria-pressed="false">Qidiruv</button>
+            <button class="ha-btn" id="act-browser" type="button" aria-pressed="false" title="Ilova ichida brauzer">Brauzer</button>
           </div>
           <div class="ig-row" id="ig-row" hidden>
             <span class="ig-dot" id="ig-dot" aria-hidden="true"></span>
@@ -222,6 +223,28 @@
                 <button class="btn btn--ghost btn--mini" id="log-copy" type="button" hidden>Nusxalash</button>
                 <button class="btn btn--ghost btn--mini" id="log-clear" type="button" hidden>Tozalash</button>
               </div>
+            </div>
+            <div class="field">
+              <div class="field-row"><span class="t">Akcent rangi</span></div>
+              <div class="accent-chips" id="accent-chips">
+                <button class="accent-dot" data-acc="default" type="button" aria-label="Standart"></button>
+                <button class="accent-dot" data-acc="blue" type="button" aria-label="Ko'k"></button>
+                <button class="accent-dot" data-acc="violet" type="button" aria-label="Siyrak"></button>
+                <button class="accent-dot" data-acc="green" type="button" aria-label="Yashil"></button>
+                <button class="accent-dot" data-acc="amber" type="button" aria-label="Sariq"></button>
+              </div>
+            </div>
+            <div class="field" id="upload-field">
+              <div class="field-row"><span class="t">Yuborish manzili</span></div>
+              <small>Telegram: bot tokeni va chat ID. WebDAV: URL, foydalanuvchi, parol.</small>
+              <input class="repo-input" id="up-tg-token" type="text" placeholder="Telegram bot token" autocomplete="off" style="margin-top:6px">
+              <input class="repo-input" id="up-tg-chat" type="text" placeholder="Chat ID" autocomplete="off" style="margin-top:6px">
+              <input class="repo-input" id="up-wd-url" type="text" placeholder="WebDAV URL (https://…)" autocomplete="off" style="margin-top:6px">
+              <div class="repo-row">
+                <input class="repo-input" id="up-wd-user" type="text" placeholder="user" autocomplete="off">
+                <input class="repo-input" id="up-wd-pass" type="text" placeholder="parol" autocomplete="off">
+              </div>
+              <button class="btn btn--secondary btn--mini" id="up-save" type="button" style="margin-top:8px">Saqlash</button>
             </div>
             <div class="field" id="mini-field">
               <div class="field-row field-toggle">
@@ -496,10 +519,51 @@
             <button class="pmenu-item" id="pm-reverse" role="menuitem" type="button"><span class="pm-ic">↺</span><span>Teskari (reverse)</span></button>
             <button class="pmenu-item" id="pm-trim" role="menuitem" type="button"><span class="pm-ic">✂</span><span>Kesish (A–B / 5s)</span></button>
             <button class="pmenu-item" id="pm-scale" role="menuitem" type="button"><span class="pm-ic">⤓</span><span>Kichraytirish (480p)</span></button>
+            <button class="pmenu-item" id="pm-edit" role="menuitem" type="button"><span class="pm-ic">✎</span><span>Montaj (kesish/matn/tezlik)</span></button>
+            <button class="pmenu-item" id="pm-sub" role="menuitem" type="button"><span class="pm-ic">💬</span><span>Subtitr olish</span></button>
+            <button class="pmenu-item" id="pm-upload" role="menuitem" type="button"><span class="pm-ic">↗</span><span>Telegram/WebDAV yuborish</span></button>
           </div>
         </div>
       </div>
     </div>
+    <!-- montage (edit) sheet -->
+    <div class="sheet" id="edit-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="edit-title">
+      <div class="sheet-head"><h2 id="edit-title">Montaj</h2><button class="icon-btn" id="edit-close" type="button" aria-label="Yopish">✕</button></div>
+      <div class="edit-form">
+        <div class="ef-row"><span>Boshlanishi (son)</span><input id="ef-start" type="number" min="0" step="0.1" placeholder="0"></div>
+        <div class="ef-row"><span>Tugashi (son)</span><input id="ef-end" type="number" min="0" step="0.1" placeholder="masalan 8"></div>
+        <div class="ef-row"><span>Tezlik (0.5–2)</span><input id="ef-speed" type="number" min="0.5" max="2" step="0.1" placeholder="1"></div>
+        <div class="ef-row"><span>Kenglik (px)</span><input id="ef-width" type="number" min="2" step="2" placeholder="720"></div>
+        <div class="ef-row"><span>Aylantirish</span><select id="ef-rotate"><option value="">—</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></div>
+        <div class="ef-row"><span>Matn (ustiga)</span><input id="ef-text" type="text" maxlength="40" placeholder="suv belgisi/sarlavha"></div>
+      </div>
+      <button class="btn btn--primary" id="edit-go" type="button" style="margin-top:12px">Montajni bajarish</button>
+    </div>
+
+    <!-- upload (telegram/webdav) sheet -->
+    <div class="sheet" id="up-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="up-title">
+      <div class="sheet-head"><h2 id="up-title">Yuborish</h2><button class="icon-btn" id="up-close" type="button" aria-label="Yopish">✕</button></div>
+      <p class="up-file" id="up-file">—</p>
+      <div class="up-btns">
+        <button class="btn btn--secondary" id="up-telegram" type="button">Telegram'ga</button>
+        <button class="btn btn--secondary" id="up-webdav" type="button">WebDAV'ga</button>
+      </div>
+      <small id="up-hint">Manzil sozlanmagan bo'lsa — Sozlamalar → "Yuborish manzili".</small>
+    </div>
+
+    <!-- first-run onboarding -->
+    <div class="onboard" id="onboard" hidden>
+      <div class="onb-card">
+        <div class="onb-dots" id="onb-dots"></div>
+        <h2 id="onb-title">Reel Mobile</h2>
+        <p id="onb-text">Havolani yuboring — video, rasm, hikoya to'g'ridan-to'g'ri telefoningizga saqlanadi.</p>
+        <div class="onb-nav">
+          <button class="btn btn--ghost btn--sm" id="onb-prev" type="button" hidden>Orqaga</button>
+          <button class="btn btn--primary btn--sm" id="onb-next" type="button">Keyingi</button>
+        </div>
+      </div>
+    </div>
+
     <!-- search results sheet -->
     <div class="sheet" id="search-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="search-title">
       <div class="sheet-head">

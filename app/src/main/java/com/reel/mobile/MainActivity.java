@@ -1156,6 +1156,22 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** Open the in-app browser (media sniffer). */
+        @JavascriptInterface
+        public void openBrowser(final String url) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Intent i = new Intent(MainActivity.this, BrowserActivity.class);
+                        i.putExtra("url", url == null ? "" : url);
+                        startActivity(i);
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "Brauzer ochilmadi", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
         /** Forget the stored Instagram session. */
         @JavascriptInterface
         public void igLogout() {

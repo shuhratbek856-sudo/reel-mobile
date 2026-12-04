@@ -472,6 +472,13 @@ $("act-video").addEventListener("click", () => setHomeMode("video"));
 $("act-rasm").addEventListener("click", () => setHomeMode("photos"));
 $("act-hikoya").addEventListener("click", () => setHomeMode("stories"));
 $("act-search").addEventListener("click", () => setHomeMode("search"));
+if ($("act-browser")) $("act-browser").addEventListener("click", () => {
+  if (window.ReelBridge && ReelBridge.openBrowser) {
+    ReelBridge.openBrowser(($("url").value || "").trim());
+  } else {
+    toast("Brauzer faqat ilovada ishlaydi");
+  }
+});
 
 function fmtSearchDur(s) {
   if (!s && s !== 0) return "";
@@ -1511,6 +1518,26 @@ function paintFiles(list, files) {
         },
       });
     });
+    // swipe a row left to delete (Apple Mail style)
+    let sx = 0, sy = 0, swiping = false;
+    row.addEventListener("touchstart", (e) => {
+      if (selectMode) return;
+      const t = e.changedTouches[0]; sx = t.clientX; sy = t.clientY; swiping = true;
+    }, { passive: true });
+    row.addEventListener("touchmove", (e) => {
+      if (!swiping) return;
+      const t = e.changedTouches[0]; const dx = t.clientX - sx, dy = t.clientY - sy;
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+        row.style.transform = `translateX(${Math.max(-96, dx)}px)`;
+        row.style.opacity = String(Math.max(0.35, 1 - Math.abs(dx) / 240));
+      }
+    }, { passive: true });
+    row.addEventListener("touchend", (e) => {
+      if (!swiping) return; swiping = false;
+      const t = e.changedTouches[0]; const dx = t.clientX - sx;
+      row.style.transform = ""; row.style.opacity = "";
+      if (dx < -70) { const del = row.querySelector(".file-del"); if (del) del.click(); }
+    }, { passive: true });
     list.appendChild(row);
   }
   list.classList.toggle("select-mode", selectMode);
@@ -2527,6 +2554,117 @@ if ($("fmt-load")) $("fmt-load").addEventListener("click", async () => {
   } catch (ex) { list.innerHTML = '<div class="fmt-loading">✕ ' + ex.message + "</div>"; }
   finally { b.disabled = false; }
 });
+
+/* ---------- montage (edit) ---------- */
+function openEdit() { closeMenu(); if (!P.name) { toast("✕ Avval faylni oching"); return; } $("edit-sheet").hidden = false; $("sheet-scrim").hidden = false; }
+function closeEdit() { $("edit-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+if ($("pm-edit")) $("pm-edit").addEventListener("click", openEdit);
+if ($("edit-close")) $("edit-close").addEventListener("click", closeEdit);
+if ($("edit-go")) $("edit-go").addEventListener("click", async () => {
+  const num = (id) => { const v = $(id).value.trim(); return v === "" ? undefined : parseFloat(v); };
+  const params = {};
+  const st = num("ef-start"), en = num("ef-end"), sp = num("ef-speed"), wd = num("ef-width");
+  const rot = $("ef-rotate").value, txt = $("ef-text").value.trim();
+  if (st != null) params.start = st; if (en != null) params.end = en;
+  if (sp != null) params.speed = sp; if (wd != null) params.width = Math.round(wd);
+  if (rot) params.rotate = parseInt(rot, 10); if (txt) params.text = txt;
+  if (!Object.keys(params).length) { toast("✕ Hech narsa tanlanmadi"); return; }
+  const b = $("edit-go"); b.disabled = true; toast("↓ Montaj bo'lmoqda…");
+  try {
+    const r = await api.post("/api/edit", { file: P.name, params });
+    if (r.ok) { closeEdit(); openMediaPreview(r.name, "Montaj tayyor"); }
+    else toast("✕ " + (r.error || "xato"));
+  } catch (ex) { toast("✕ " + ex.message); }
+  finally { b.disabled = false; }
+});
+
+/* ---------- subtitle ---------- */
+if ($("pm-sub")) $("pm-sub").addEventListener("click", async () => {
+  closeMenu();
+  const url = (state.probe && state.probe.url) || "";
+  if (!url) { toast("✕ Avval havolani oching (probe)"); return; }
+  toast("↓ Subtitr olinmoqda…");
+  try {
+    const r = await api.post("/api/subtitle", { url, lang: "en" });
+    if (r.ok) toast(`✓ Subtitr: ${r.name}`);
+    else toast("✕ " + (r.error || "topilmadi"));
+  } catch (ex) { toast("✕ " + ex.message); }
+});
+
+/* ---------- upload (telegram/webdav) ---------- */
+function openUpload() { closeMenu(); if (!P.name) { toast("✕ Avval faylni oching"); return; } $("up-file").textContent = P.name; $("up-sheet").hidden = false; $("sheet-scrim").hidden = false; }
+function closeUpload() { $("up-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+if ($("pm-upload")) $("pm-upload").addEventListener("click", openUpload);
+if ($("up-close")) $("up-close").addEventListener("click", closeUpload);
+async function doUpload(dest) {
+  const b = dest === "telegram" ? $("up-telegram") : $("up-webdav");
+  b.disabled = true; toast("↓ Yuborilmoqda…");
+  try {
+    const r = await api.post("/api/upload", { file: P.name, dest });
+    if (r.ok) { toast(`✓ ${r.to}ga yuborildi`); closeUpload(); }
+    else toast("✕ " + (r.error || "xato"));
+  } catch (ex) { toast("✕ " + ex.message); }
+  finally { b.disabled = false; }
+}
+if ($("up-telegram")) $("up-telegram").addEventListener("click", () => doUpload("telegram"));
+if ($("up-webdav")) $("up-webdav").addEventListener("click", () => doUpload("webdav"));
+
+/* ---------- accent palettes ---------- */
+const ACCENTS = {
+  default: null,
+  blue: { accent: "#4a86ff", onAccent: "#ffffff", muted: "rgba(74,134,255,0.16)" },
+  violet: { accent: "#8b6bff", onAccent: "#ffffff", muted: "rgba(139,107,255,0.18)" },
+  green: { accent: "#2fbf5f", onAccent: "#06240f", muted: "rgba(47,191,95,0.16)" },
+  amber: { accent: "#f5a623", onAccent: "#241503", muted: "rgba(245,166,35,0.18)" },
+};
+function applyAccent(name) {
+  const a = ACCENTS[name]; const root = document.documentElement;
+  if (!a) { root.style.removeProperty("--accent"); root.style.removeProperty("--on-accent"); root.style.removeProperty("--accent-muted"); }
+  else { root.style.setProperty("--accent", a.accent); root.style.setProperty("--on-accent", a.onAccent); root.style.setProperty("--accent-muted", a.muted); }
+  store.set("rm.accent", name);
+  document.querySelectorAll(".accent-dot").forEach((d) => d.classList.toggle("is-on", d.dataset.acc === name));
+}
+document.querySelectorAll(".accent-dot").forEach((d) => d.addEventListener("click", () => applyAccent(d.dataset.acc)));
+
+/* ---------- upload config (settings) ---------- */
+async function loadUploadConfig() {
+  try {
+    const c = await api.get("/api/upload/config");
+    if ($("up-tg-chat")) $("up-tg-chat").placeholder = c.tg_chat ? ("chat: " + c.tg_chat) : "Chat ID";
+    if ($("up-wd-url") && c.webdav_url) $("up-wd-url").placeholder = c.webdav_url;
+    if ($("up-tg-token")) $("up-tg-token").placeholder = c.telegram ? "token saqlangan (yozsangiz almashtiriladi)" : "Telegram bot token";
+  } catch { /* ignore */ }
+}
+if ($("up-save")) $("up-save").addEventListener("click", async () => {
+  const cfg = {
+    telegram: { token: $("up-tg-token").value.trim(), chat: $("up-tg-chat").value.trim() },
+    webdav: { url: $("up-wd-url").value.trim(), user: $("up-wd-user").value.trim(), pass: $("up-wd-pass").value.trim() },
+  };
+  try { const r = await api.post("/api/upload/config", cfg); toast(r.ok ? "✓ Saqlandi" : "✕ " + (r.error || "")); loadUploadConfig(); }
+  catch (ex) { toast("✕ " + ex.message); }
+});
+
+/* ---------- onboarding ---------- */
+const ONB_STEPS = [
+  { t: "Havolani yuboring", x: "Video, rasm yoki hikoya havolasini qo'ying — fayl bevosita telefoningizga saqlanadi." },
+  { t: "Tur va qo'shimcha", x: "Video / Rasm / Hikoya / Qidiruv / Brauzer. Sifat, subtitr, montaj — hammasi shu yerda." },
+  { t: "Kutubxona va GIF", x: "Barcha yuklanganlar Video·Audio·Rasm·Hikoya·GIF tab'larida. GIF tugmasi bilan animatsiya yarating." },
+];
+let onbStep = 0;
+function renderOnb() {
+  const s = ONB_STEPS[onbStep];
+  $("onb-title").textContent = s.t; $("onb-text").textContent = s.x;
+  $("onb-prev").hidden = onbStep === 0;
+  $("onb-next").textContent = onbStep === ONB_STEPS.length - 1 ? "Boshlash" : "Keyingi";
+  $("onb-dots").innerHTML = ONB_STEPS.map((_, i) => `<i class="${i === onbStep ? "on" : ""}"></i>`).join("");
+}
+function showOnboarding() { if (store.get("rm.onboarded")) return; onbStep = 0; renderOnb(); $("onboard").hidden = false; }
+if ($("onb-next")) $("onb-next").addEventListener("click", () => {
+  if (onbStep < ONB_STEPS.length - 1) { onbStep++; renderOnb(); }
+  else { $("onboard").hidden = true; store.set("rm.onboarded", "1"); }
+});
+if ($("onb-prev")) $("onb-prev").addEventListener("click", () => { if (onbStep > 0) { onbStep--; renderOnb(); } });
+
 if ($("repo-save")) $("repo-save").addEventListener("click", () => {
   if (!(window.ReelBridge && ReelBridge.setRepo)) return;
   try { ReelBridge.setRepo(($("repo-input").value || "").trim()); } catch { /* bridge busy */ }
@@ -2534,6 +2672,8 @@ if ($("repo-save")) $("repo-save").addEventListener("click", () => {
 async function renderSettings() {
   refreshMiniStatus();
   loadEngineInfo();
+  loadUploadConfig();
+  document.querySelectorAll(".accent-dot").forEach((d) => d.classList.toggle("is-on", d.dataset.acc === (store.get("rm.accent") || "default")));
   /* in the native APK the server address is a device setting, so it must be
      changeable even when that server is currently unreachable. In local mode
      there is no address to change — the server IS this phone — so the field
@@ -2672,6 +2812,7 @@ document.addEventListener("visibilitychange", () => {
      it authoritative (the server's `local` flag wins over the bridge) */
   setLocalMode(null);
   applyTheme();
+  applyAccent(store.get("rm.accent") || "default");
   refreshIgStatus();
   /* one-time migration: the default quality is 720p now (it used to be "best",
      and old chip-clicks had persisted it). Settings owns this value from now on. */
@@ -2720,6 +2861,7 @@ document.addEventListener("visibilitychange", () => {
   renderCap();
   capChrome();
   syncServerJobs();   // surface jobs started outside the web UI (the share mini-window)
+  showOnboarding();
 
   /* Web Share Target: Instagram / YouTube / TikTok / X / … → Share → Reel.
      The OS posts the link to /share. It must NOT open the full app: the link
