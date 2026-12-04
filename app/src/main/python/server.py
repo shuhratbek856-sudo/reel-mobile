@@ -97,6 +97,15 @@ MAX_BODY_BYTES = 64 * 1024
 # A home line carries ~2 heavy streams comfortably; more jobs starve playback.
 MAX_ACTIVE_JOBS = int(os.environ.get("REEL_MOBILE_MAX_JOBS", "2"))
 JOB_RETENTION_SECONDS = 30 * 60
+# Phone-friendliness: cap ffmpeg to a couple of cores and never run two heavy
+# media ops at once, so the device keeps its UI responsive instead of freezing.
+FF_THREADS = os.environ.get("REEL_MOBILE_FFMPEG_THREADS", "2").strip() or "2"
+FF_LOCK = threading.Semaphore(1)
+FF_TIMEOUT = int(os.environ.get("REEL_MOBILE_FFMPEG_TIMEOUT", "300"))
+# A reverse/boomerang buffers every frame in RAM -> on a phone a long clip OOMs
+# and the whole app is killed. Guard by source duration.
+FF_REVERSE_MAX_SECONDS = int(os.environ.get("REEL_MOBILE_REVERSE_MAX", "45"))
+
 
 MEDIA_EXTENSIONS = {
     "mp4", "mkv", "webm", "mov", "avi", "wmv", "flv", "m4v", "mpg", "mpeg",
@@ -163,13 +172,29 @@ def ffmpeg_bin(name: str = "ffmpeg") -> str:
     return name  # rely on PATH
 
 
-def run_ffmpeg(args: list[str], timeout: int = 120) -> tuple[int, str]:
+def _ff_popen_kwargs() -> dict:
+    """Ask the OS to run ffmpeg at a below-normal priority so the phone keeps
+    its own UI/threads responsive while a media op is crunching."""
+    kw: dict = {}
     try:
-        cp = subprocess.run([ffmpeg_bin(), "-hide_banner", "-loglevel", "error", *args],
-                            capture_output=True, text=True, timeout=timeout)
-        return cp.returncode, (cp.stderr or "")[:300]
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        return 1, str(exc)[:300]
+        if os.name == "nt":
+            kw["creationflags"] = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS
+        else:
+            kw["preexec_fn"] = lambda: os.nice(10)
+    except Exception:
+        pass
+    return kw
+
+
+def run_ffmpeg(args: list[str], timeout: int = 120) -> tuple[int, str]:
+    with FF_LOCK:
+        try:
+            cp = subprocess.run(
+                [ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-threads", FF_THREADS, *args],
+                capture_output=True, text=True, timeout=timeout, **_ff_popen_kwargs())
+            return cp.returncode, (cp.stderr or "")[:300]
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return 1, str(exc)[:300]
 
 
 def _ff_info(args: list[str], timeout: int = 90) -> tuple[int, str]:
@@ -1426,6 +1451,235 @@ def engine_status() -> dict:
             "override": YTDLP_EXT.is_dir() and (YTDLP_EXT / "yt_dlp").is_dir()}
 
 
+# ---------------------------------------------------------------------------
+# Edit studio: a data-driven registry of ~30 ffmpeg tools, each run as a
+# cancellable background job so the phone UI never blocks.
+# ---------------------------------------------------------------------------
+VENC = ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-movflags", "+faststart"]
+
+
+def _num(p, k, d=0.0):
+    try:
+        v = p.get(k)
+        return d if v in (None, "") else float(v)
+    except (TypeError, ValueError):
+        return d
+
+
+def _safe_text(t: str) -> str:
+    return re.sub(r"[\\':\[\],;=]", "", str(t or ""))[:40]
+
+
+def _tool_trim(src, p):
+    s = _num(p, "start", 0.0); e = p.get("end")
+    ino = ["-ss", str(max(0.0, s))] if s > 0 else []
+    if e not in (None, ""):
+        d = max(0.3, _num(p, "end", 0.0) - s)
+        ino += ["-t", str(d)]
+    return ino, list(VENC), "mp4"
+
+
+def _tool_speed(src, p):
+    f = min(2.0, max(0.5, _num(p, "speed", 1.0)))
+    return [], ["-vf", f"setpts=PTS/{f}", "-af", f"atempo={f}",
+                "-map", "0:v", "-map", "0:a?"] + VENC, "mp4"
+
+
+def _tool_reverse(src, p):
+    return [], ["-vf", "reverse", "-af", "areverse",
+                "-map", "0:v", "-map", "0:a?"] + VENC, "mp4"
+
+
+def _tool_boomerang(src, p):
+    fc = ("[0:v]split[a][b];[b]reverse[r];[a][r]concat=n=2:v=1:a=0,format=yuv420p[v]")
+    return [], ["-filter_complex", fc, "-map", "[v]", "-an"] + \
+        ["-c:v", "libx264", "-preset", "veryfast", "-movflags", "+faststart"], "mp4"
+
+
+def _mk_rot(n):
+    def b(src, p):
+        vf = {1: "transpose=1", 2: "transpose=2,transpose=2", 3: "transpose=2"}[n]
+        return [], ["-vf", vf] + VENC, "mp4"
+    return b
+
+
+def _mk_vf(vf):
+    def b(src, p):
+        return [], ["-vf", vf] + VENC, "mp4"
+    return b
+
+
+def _tool_fade(src, p):
+    dur = media_duration(src) or 0.0
+    st = max(0.3, dur - 0.5) if dur > 1 else 0.3
+    vf = f"fade=t=in:st=0:d=0.5,fade=t=out:st={st}:d=0.5"
+    af = f"afade=t=in:st=0:d=0.5,afade=t=out:st={st}:d=0.5"
+    return [], ["-vf", vf, "-af", af, "-map", "0:v", "-map", "0:a?"] + VENC, "mp4"
+
+
+def _tool_text(src, p):
+    t = _safe_text(p.get("text", "")) or "Reel"
+    vf = (f"drawtext=text='{t}':fontcolor=white:fontsize=28:"
+          f"box=1:boxcolor=black@0.5:boxborderw=10:x=(w-text_w)/2:y=h-th-24")
+    return [], ["-vf", vf] + VENC, "mp4"
+
+
+def _tool_gif(src, p):
+    start = smart_gif_start(src, 5.0)
+    fc = ("fps=15,scale=560:-1:flags=lanczos,split[s0][s1];"
+          "[s0]palettegen[p];[s1][p]paletteuse")
+    return ["-ss", str(start), "-t", "5"], \
+        ["-filter_complex", fc, "-loop", "0", "-an"], "gif"
+
+
+def _tool_frame(src, p):
+    s = _num(p, "start", 0.0)
+    return (["-ss", str(max(0.0, s))]), ["-frames:v", "1", "-q:v", "2"], "jpg"
+
+
+def _tool_volume(src, p):
+    g = min(4.0, max(0.1, _num(p, "gain", 1.5)))
+    return [], ["-vn", "-af", f"volume={g}", "-c:a", "libmp3lame", "-q:a", "2"], "mp3"
+
+
+def _tool_compress(src, p):
+    return [], ["-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+                "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart"], "mp4"
+
+
+# id, label, cat, kind, builder, params[]
+TOOLS = [
+    ("trim", "Kesish", "Video", "video", _tool_trim,
+     [{"key": "start", "label": "Boshi (s)", "type": "number", "def": 0},
+      {"key": "end", "label": "Oxiri (s)", "type": "number", "def": ""}]),
+    ("speed", "Tezlik", "Video", "video", _tool_speed,
+     [{"key": "speed", "label": "Koeffitsient", "type": "choice", "def": "1.5",
+       "opts": ["0.5", "0.75", "1", "1.25", "1.5", "2"]}]),
+    ("reverse", "Teskari", "Video", "video", _tool_reverse, []),
+    ("boomerang", "Bumerang", "Video", "video", _tool_boomerang, []),
+    ("rotate90", "90° aylantirish", "Video", "video", _mk_rot(1), []),
+    ("rotate180", "180° aylantirish", "Video", "video", _mk_rot(2), []),
+    ("rotate270", "270° aylantirish", "Video", "video", _mk_rot(3), []),
+    ("mirror", "O'ng-chap", "Video", "video", _mk_vf("hflip"), []),
+    ("vflip", "Tepa-past", "Video", "video", _mk_vf("vflip"), []),
+    ("scale480", "480p qilib kichraytirish", "Video", "video", _mk_vf("scale=-2:480"), []),
+    ("scale720", "720p", "Video", "video", _mk_vf("scale=-2:720"), []),
+    ("crop_square", "Kvadrat (1:1)", "Video", "video", _mk_vf("crop='min(iw,ih)':'min(iw,ih)'"), []),
+    ("crop_916", "Vertikal (9:16)", "Video", "video", _mk_vf("crop='ih*9/16':'ih':'(iw-ih*9/16)/2':'0'"), []),
+    ("fps30", "30 fps", "Video", "video", _mk_vf("fps=30"), []),
+    ("fade", "Bosh/oxir fade", "Video", "video", _tool_fade, []),
+    ("grayscale", "Oq-qora", "Video", "video", _mk_vf("hue=s=0"), []),
+    ("sepia", "Sepia", "Video", "video",
+     _mk_vf("colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131"), []),
+    ("negative", "Negativ", "Video", "video", _mk_vf("negate"), []),
+    ("brighten", "Yorqinroq", "Video", "video", _mk_vf("eq=brightness=0.12"), []),
+    ("contrast", "Kontrast+", "Video", "video", _mk_vf("eq=contrast=1.35"), []),
+    ("saturate", "To'yingan rang", "Video", "video", _mk_vf("eq=saturation=1.6"), []),
+    ("sharpen", "O'tkirlik", "Video", "video", _mk_vf("unsharp=5:5:1.0:5:5:0.0"), []),
+    ("vignette", "Vinyetka", "Video", "video", _mk_vf("vignette"), []),
+    ("text", "Matn qo'shish", "Video", "video", _tool_text,
+     [{"key": "text", "label": "Yozuv", "type": "text", "def": ""}]),
+    ("gif", "GIF yasash", "Video", "video", _tool_gif, []),
+    ("frame", "Kadr (rasm)", "Video", "video", _tool_frame,
+     [{"key": "start", "label": "Soniyasi", "type": "number", "def": 0}]),
+    ("compress", "Siqish (kichraytirish)", "Video", "video", _tool_compress, []),
+    ("mp3", "MP3 audio", "Audio", "any",
+     lambda s, p: ([], ["-vn", "-c:a", "libmp3lame", "-q:a", "2"], "mp3"), []),
+    ("m4a", "M4A audio", "Audio", "any",
+     lambda s, p: ([], ["-vn", "-c:a", "aac", "-b:a", "192k"], "m4a"), []),
+    ("volume", "Ovozni kuchaytirish", "Audio", "any", _tool_volume,
+     [{"key": "gain", "label": "Kuch (×)", "type": "choice", "def": "2",
+       "opts": ["1.5", "2", "3"]}]),
+]
+TOOL_MAP = {t[0]: t for t in TOOLS}
+
+
+def tools_catalog() -> list:
+    out = []
+    for tid, label, cat, kind, _b, params in TOOLS:
+        out.append({"id": tid, "label": label, "cat": cat, "kind": kind, "params": params})
+    return out
+
+
+def _run_tool(job: Job) -> None:
+    tid = job.preset
+    tool = TOOL_MAP.get(tid)
+    if tool is None:
+        job.status = "error"; job.error = "Noma'lum asbob"; return
+    src = resolve_media(job.url)
+    if src is None:
+        job.status = "error"; job.error = "Fayl topilmadi"; return
+    if not ffmpeg_available():
+        job.status = "error"; job.error = "Montaj uchun ffmpeg kerak"; return
+    builder = tool[4]
+    dur = media_duration(src)
+    if tid in ("reverse", "boomerang") and dur > FF_REVERSE_MAX_SECONDS:
+        job.status = "error"
+        job.error = f"Teskari/bumerang uchun video ≤{FF_REVERSE_MAX_SECONDS}s bo'lsin (avval Kesish bilan qisqartiring)"
+        return
+    try:
+        in_opts, out_opts, ext = builder(src, job.opts)
+    except Exception as exc:  # noqa: BLE001
+        job.status = "error"; job.error = str(exc)[:180]; return
+    stamp = int(time.time() * 1000) % 100000000
+    out = DOWNLOAD_DIR / f"{src.stem[:44]}_{tid}{stamp}.{ext}"
+    job.title = src.name
+    job.status = "processing"; job.percent = 0.0
+    cmd = [ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-y", "-threads", FF_THREADS,
+           *in_opts, "-i", str(src), *out_opts, "-progress", "pipe:1", "-nostats", str(out)]
+    with FF_LOCK:
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, bufsize=1, **_ff_popen_kwargs())
+        except OSError as exc:
+            job.status = "error"; job.error = str(exc)[:200]; return
+        start = time.time()
+        errbuf: list[str] = []
+        try:
+            for line in proc.stdout:  # type: ignore[union-attr]
+                if job.cancel_event.is_set():
+                    proc.kill(); out.unlink(missing_ok=True)
+                    job.status = "cancelled"; job.error = "Bekor qilindi"; return
+                line = line.strip()
+                if line.startswith("out_time_us="):
+                    try:
+                        us = int(line.split("=", 1)[1])
+                        if dur > 0:
+                            job.percent = round(min(99.0, us / 1e6 / dur * 100), 1)
+                    except ValueError:
+                        pass
+                elif "=" not in line and line:
+                    errbuf.append(line)
+                if time.time() - start > FF_TIMEOUT:
+                    proc.kill(); out.unlink(missing_ok=True)
+                    job.status = "error"; job.error = "Vaqt tugadi (telefonni asrash uchun to'xtatildi)"; return
+            proc.wait(timeout=30)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            proc.kill(); out.unlink(missing_ok=True)
+            job.status = "error"; job.error = str(exc)[:180]; return
+        if proc.returncode != 0:
+            out.unlink(missing_ok=True)
+            job.status = "error"; job.error = (" | ".join(errbuf[-2:]) or "ffmpeg xatosi")[:200]; return
+    if not out.is_file() or out.stat().st_size == 0:
+        out.unlink(missing_ok=True)
+        job.status = "error"; job.error = "Bo'sh natija"; return
+    job.percent = 100.0; job.filepath = str(out); job.status = "done"
+
+
+def _start_tool_job(file: str, tool: str, params: dict) -> dict:
+    if tool not in TOOL_MAP:
+        return {"error": f"Noma'lum asbob: {tool}"}
+    if resolve_media(file) is None:
+        return {"error": "Fayl topilmadi"}
+    job = Job(uuid.uuid4().hex[:12], file, tool, params or {})
+    with JOBS_LOCK:
+        _prune_jobs_locked()
+        JOBS[job.id] = job
+    threading.Thread(target=_run_tool, args=(job,), daemon=True).start()
+    return {"jobId": job.id}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "ReelMobile/1.0"
     protocol_version = "HTTP/1.1"  # keep-alive: every poll/seek reuses the socket
@@ -1562,6 +1816,12 @@ class Handler(BaseHTTPRequestHandler):
                 if not file:
                     return self._json({"error": "file kerak"}, 400)
                 return self._json(edit_media(file, body.get("params") or {}))
+            if path == "/api/tool":
+                file = str(body.get("file", "")).strip()
+                tool = str(body.get("tool", "")).strip().lower()
+                if not file or not tool:
+                    return self._json({"error": "file va tool kerak"}, 400)
+                return self._json(_start_tool_job(file, tool, body.get("params") or {}))
             if path == "/api/upload":
                 file = str(body.get("file", "")).strip()
                 dest = str(body.get("dest", "telegram")).strip().lower()
@@ -1716,6 +1976,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app_manifest())
         if path == "/api/engine":
             return self._json(engine_status())
+        if path == "/api/tools":
+            return self._json({"tools": tools_catalog()})
         if path == "/api/ffmpeg":
             ffmpeg_available()  # populate _FF_INFO
             return self._json({"available": _FF_OK,

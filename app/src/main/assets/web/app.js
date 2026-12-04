@@ -120,13 +120,13 @@ function paintLocalWording() {
 }
 
 /* ---------- router ---------- */
-const VIEWS = ["home", "video", "progress", "done", "library", "settings"];
+const VIEWS = ["home", "video", "progress", "done", "library", "edit", "settings"];
 const MAIN = () => document.querySelector("main");
 
 /* Four bottom tabs. "video" is a sub-page of Reel, "progress"/"done" belong to
    the Yuklash tab — that is exactly why tapping Reel no longer drags the user
    back into the running download screen. */
-const VIEW_TAB = { home: "home", video: "home", progress: "jobs", done: "jobs", library: "library", settings: "settings" };
+const VIEW_TAB = { home: "home", video: "home", progress: "jobs", done: "jobs", library: "library", edit: "edit", settings: "settings" };
 
 /* View Transition wrapper: native smooth morph where supported (Chromium 111+),
    otherwise just run the change. `back` reverses the slide direction. */
@@ -142,7 +142,7 @@ function vt(fn, back) {
   fn();
   return null;
 }
-const TAB_ORDER = ["home", "jobs", "library", "settings"];
+const TAB_ORDER = ["home", "jobs", "library", "edit", "settings"];
 
 function show(view) {
   state.view = view;
@@ -169,7 +169,7 @@ function setTab(tab) {
   // subtle background parallax: the blob field leans toward the active tab
   const idx = TAB_ORDER.indexOf(tab);
   const bg = document.querySelector(".bg-motion");
-  if (bg && idx >= 0) bg.style.transform = "translateX(" + ((idx - 1.5) * 3) + "vw)";
+  if (bg && idx >= 0) bg.style.transform = "translateX(" + ((idx - 2) * 2.5) + "vw)";
 }
 
 /* The active marker must TRAVEL from the old tab to the new one. Painting a
@@ -217,6 +217,7 @@ function goTab(tab) {
   if (tab === "jobs") { show(state.viewDoneUnseen ? "done" : "progress"); return; }
   show(tab);
   if (tab === "library") { moveSegInd(); loadLibrary(); }
+  if (tab === "edit") enterEdit();
   if (tab === "settings") renderSettings();
 }
 $("back").addEventListener("click", () => show("home"));
@@ -2226,6 +2227,8 @@ $("sheet-scrim").addEventListener("click", () => {
   else if (!$("vopt-sheet").hidden) closeVOptions();
   else if (!$("preset-sheet").hidden) closePicker();
   else if (!$("cap-sheet").hidden) closeCap();
+  else if (!$("eparam-sheet").hidden) { $("eparam-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+  else if (!$("efile-sheet").hidden) { $("efile-sheet").hidden = true; $("sheet-scrim").hidden = true; }
   else closePlayer();
 });
 document.addEventListener("keydown", (e) => {
@@ -2237,6 +2240,8 @@ document.addEventListener("keydown", (e) => {
   else if (!$("vopt-sheet").hidden) closeVOptions();
   else if (!$("preset-sheet").hidden) closePicker();
   else if (!$("cap-sheet").hidden) closeCap();
+  else if (!$("eparam-sheet").hidden) { $("eparam-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+  else if (!$("efile-sheet").hidden) { $("efile-sheet").hidden = true; $("sheet-scrim").hidden = true; }
   else if (!$("player").hidden && $("player").classList.contains("pseudo-full"))
     $("player").classList.remove("pseudo-full");
   else if (!$("player").hidden) closePlayer();
@@ -2577,26 +2582,67 @@ if ($("fmt-load")) $("fmt-load").addEventListener("click", async () => {
 });
 
 /* ---------- montage (edit) ---------- */
-function openEdit() { closeMenu(); if (!P.name) { toast("✕ Avval faylni oching"); return; } $("edit-sheet").hidden = false; $("sheet-scrim").hidden = false; }
+function openEdit() {
+  closeMenu();
+  if (!P.name) { toast("✕ Avval faylni oching"); return; }
+  $("edit-file").textContent = P.name;
+  resetEditChips();
+  ["ef-start", "ef-end", "ef-text"].forEach((id) => { const e = $(id); if (e) e.value = ""; });
+  updateEditSummary();
+  $("edit-sheet").hidden = false; $("sheet-scrim").hidden = false;
+}
 function closeEdit() { $("edit-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+function resetEditChips() {
+  [["ef-speed-chips", "1"], ["ef-rotate-chips", ""], ["ef-width-chips", ""]].forEach(([id, def]) => {
+    const box = $(id); if (!box) return; box.dataset.value = def;
+    box.querySelectorAll(".chip").forEach((c) => c.classList.toggle("is-on", c.dataset.v === def));
+  });
+}
+function chipVal(id) { const b = $(id); return b ? (b.dataset.value || "") : ""; }
+function updateEditSummary() {
+  const parts = [];
+  const st = ($("ef-start") && $("ef-start").value.trim()), en = ($("ef-end") && $("ef-end").value.trim());
+  if (st || en) parts.push("Kesish " + (st || "0") + "→" + (en || "oxirigacha") + "s");
+  const sp = chipVal("ef-speed-chips"); if (sp && sp !== "1") parts.push("Tezlik " + sp + "×");
+  const rot = chipVal("ef-rotate-chips"); if (rot) parts.push(rot + "° aylant.");
+  const wd = chipVal("ef-width-chips"); if (wd) parts.push(wd + "p");
+  const txt = ($("ef-text") && $("ef-text").value.trim()); if (txt) parts.push("Matn");
+  const s = $("edit-summary"); if (s) s.textContent = parts.length ? ("Tanlangan: " + parts.join(" · ")) : "Hech narsa tanlanmadi";
+}
+function bindEditChips() {
+  ["ef-speed-chips", "ef-rotate-chips", "ef-width-chips"].forEach((id) => {
+    const box = $(id); if (!box) return;
+    box.addEventListener("click", (e) => {
+      const c = e.target.closest(".chip"); if (!c) return;
+      box.dataset.value = c.dataset.v;
+      box.querySelectorAll(".chip").forEach((x) => x.classList.toggle("is-on", x === c));
+      updateEditSummary();
+    });
+  });
+  ["ef-start", "ef-end", "ef-text"].forEach((id) => { const e = $(id); if (e) e.addEventListener("input", updateEditSummary); });
+}
 if ($("pm-edit")) $("pm-edit").addEventListener("click", openEdit);
 if ($("edit-close")) $("edit-close").addEventListener("click", closeEdit);
+bindEditChips();
 if ($("edit-go")) $("edit-go").addEventListener("click", async () => {
   const num = (id) => { const v = $(id).value.trim(); return v === "" ? undefined : parseFloat(v); };
   const params = {};
-  const st = num("ef-start"), en = num("ef-end"), sp = num("ef-speed"), wd = num("ef-width");
-  const rot = $("ef-rotate").value, txt = $("ef-text").value.trim();
+  const st = num("ef-start"), en = num("ef-end");
+  const sp = chipVal("ef-speed-chips"), rot = chipVal("ef-rotate-chips"), wd = chipVal("ef-width-chips");
+  const txt = ($("ef-text") && $("ef-text").value.trim());
   if (st != null) params.start = st; if (en != null) params.end = en;
-  if (sp != null) params.speed = sp; if (wd != null) params.width = Math.round(wd);
-  if (rot) params.rotate = parseInt(rot, 10); if (txt) params.text = txt;
+  if (sp && sp !== "1") params.speed = parseFloat(sp);
+  if (wd) params.width = parseInt(wd, 10);
+  if (rot) params.rotate = parseInt(rot, 10);
+  if (txt) params.text = txt;
   if (!Object.keys(params).length) { toast("✕ Hech narsa tanlanmadi"); return; }
-  const b = $("edit-go"); b.disabled = true; toast("↓ Montaj bo'lmoqda…");
+  const b = $("edit-go"); b.disabled = true; b.textContent = "Montaj bo'lmoqda…";
   try {
     const r = await api.post("/api/edit", { file: P.name, params });
     if (r.ok) { closeEdit(); openMediaPreview(r.name, "Montaj tayyor"); }
     else toast("✕ " + (r.error || "xato"));
   } catch (ex) { toast("✕ " + ex.message); }
-  finally { b.disabled = false; }
+  finally { b.disabled = false; b.textContent = "Montajni bajarish"; }
 });
 
 /* ---------- subtitle ---------- */
@@ -3018,4 +3064,159 @@ $("rename-form").addEventListener("submit", async (e) => {
       Promise.resolve(loadLibrary()).finally(() => setTimeout(() => ptr.classList.remove("on"), 450));
     } else { ptr.style.height = ""; }
   });
+})();
+
+/* ---------- Edit studio (bottom "Edit" tab) ----------
+   Pick a file from the library, then run one of ~30 ffmpeg tools. Every tool
+   runs as a cancellable background job so the phone UI never freezes. */
+(function editStudio() {
+  let TOOLS = null;
+  let picked = null;
+  let curJob = null;
+  let pollTimer = null;
+  let pendingTool = null;
+
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  async function ensureTools() {
+    if (TOOLS) return TOOLS;
+    try { const d = await api.get("/api/tools"); TOOLS = d.tools || []; }
+    catch { TOOLS = []; }
+    return TOOLS;
+  }
+
+  function renderGrid() {
+    const g = $("edit-grid"); if (!g) return;
+    if (!TOOLS || !TOOLS.length) { g.innerHTML = '<p class="edit-note">Asboblar yuklanmadi — Internetga chiqing.</p>'; return; }
+    const ready = !!picked;
+    let html = "";
+    for (const cat of ["Video", "Audio"]) {
+      const items = TOOLS.filter((t) => t.cat === cat);
+      if (!items.length) continue;
+      html += '<div class="edit-cat">' + cat + '</div><div class="edit-cells">';
+      for (const t of items) {
+        html += '<button class="etool' + (ready ? "" : " is-off") + '" data-tool="' + t.id + '" type="button">' +
+          '<span class="etool-name">' + esc(t.label) + '</span>' +
+          ((t.params && t.params.length) ? '<span class="etool-dot" aria-hidden="true"></span>' : '') +
+          '</button>';
+      }
+      html += "</div>";
+    }
+    g.innerHTML = html;
+  }
+
+  function setPicked(f) {
+    picked = f;
+    const bar = $("edit-picked");
+    if (f) { bar.hidden = false; bar.textContent = f.name; $("edit-note").hidden = true; }
+    else { bar.hidden = true; $("edit-note").hidden = false; }
+    renderGrid();
+  }
+
+  async function openPicker() {
+    const list = $("efile-list");
+    list.innerHTML = '<div class="efile-empty">Yuklanmoqda…</div>';
+    $("efile-sheet").hidden = false; $("sheet-scrim").hidden = false;
+    let files = [];
+    try {
+      const [v, a] = await Promise.all([api.get("/api/library?kind=video"), api.get("/api/library?kind=audio")]);
+      files = [].concat(v.files || [], a.files || []);
+    } catch { list.innerHTML = '<div class="efile-empty">Kutubxonani ochib bo‘lmadi.</div>'; return; }
+    if (!files.length) { list.innerHTML = '<div class="efile-empty">Kutubxona bo‘sh — avval biror video/audio yuklab oling.</div>'; return; }
+    list.innerHTML = files.map((f) =>
+      '<button class="efile-row" data-name="' + esc(f.name) + '" data-size="' + (f.size || 0) + '" type="button">' +
+      '<span class="efile-nm">' + esc(f.title || f.name) + '</span>' +
+      '<span class="efile-meta">' + fmtBytes(f.size || 0) + ' · ' + esc((String(f.name).split(".").pop() || "").toUpperCase()) + '</span>' +
+      '</button>').join("");
+  }
+  function closePicker() { $("efile-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+
+  function setPct(p) { const v = p || 0; $("etool-bar-fill").style.width = v + "%"; $("etool-pct").textContent = Math.round(v) + "%"; }
+  function startJob(jobId, toolId) {
+    curJob = jobId;
+    const t = (TOOLS || []).find((x) => x.id === toolId);
+    $("etool-run-label").textContent = (t ? t.label : "Asbob") + " bajarilmoqda…";
+    $("etool-run").hidden = false; setPct(0); poll();
+  }
+  function poll() {
+    if (!curJob) return;
+    api.get("/api/progress?job=" + curJob).then((r) => {
+      if (r.status === "done") return finish("✓ Tayyor: " + (r.file || ""), r.file);
+      if (r.status === "error") return finish("✕ " + (r.error || "xato"), null);
+      if (r.status === "cancelled") return finish("○ Bekor qilindi", null);
+      setPct(r.percent);
+      pollTimer = setTimeout(poll, 700);
+    }).catch(() => finish("✕ Aloqa uzildi", null));
+  }
+  function finish(msg, file) {
+    clearTimeout(pollTimer); curJob = null;
+    $("etool-run").hidden = true;
+    toast(msg);
+    if (file) { state.libCache = {}; openMediaPreview(file, "Edit natijasi"); }
+  }
+
+  function runTool(toolId, params) {
+    if (!picked) { toast("✕ Avval fayl tanlang"); return; }
+    api.post("/api/tool", { file: picked.name, tool: toolId, params: params || {} }).then((r) => {
+      if (r.error) { toast("✕ " + r.error); return; }
+      startJob(r.jobId, toolId);
+    }).catch((e) => toast("✕ " + e.message));
+  }
+
+  function openParam(tool) {
+    pendingTool = tool;
+    $("eparam-title").textContent = tool.label;
+    const body = $("eparam-body");
+    body.innerHTML = (tool.params || []).map((p) => {
+      if (p.type === "choice") {
+        return '<div class="ep-field"><span>' + esc(p.label) + '</span><div class="chip-row" data-key="' + p.key + '">' +
+          p.opts.map((o) => '<button class="chip' + (String(o) === String(p.def) ? " is-on" : "") + '" type="button" data-v="' + esc(o) + '">' + esc(o) + '</button>').join("") + '</div></div>';
+      }
+      if (p.type === "text") {
+        return '<div class="ep-field"><span>' + esc(p.label) + '</span><input class="edit-text" data-key="' + p.key + '" type="text" maxlength="40" placeholder="yozuv"></div>';
+      }
+      return '<div class="ep-field"><span>' + esc(p.label) + '</span><input class="edit-text" data-key="' + p.key + '" type="number" min="0" step="0.1" inputmode="decimal" placeholder="0"></div>';
+    }).join("");
+    body.querySelectorAll(".chip-row").forEach((row) => {
+      row.addEventListener("click", (e) => {
+        const c = e.target.closest(".chip"); if (!c) return;
+        row.dataset.value = c.dataset.v;
+        row.querySelectorAll(".chip").forEach((x) => x.classList.toggle("is-on", x === c));
+      });
+    });
+    $("eparam-sheet").hidden = false; $("sheet-scrim").hidden = false;
+  }
+  function collectParams() {
+    const out = {}; const body = $("eparam-body");
+    body.querySelectorAll(".chip-row").forEach((row) => { const v = row.dataset.value; if (v != null && v !== "") out[row.dataset.key] = v; });
+    body.querySelectorAll("input[data-key]").forEach((inp) => { const v = inp.value.trim(); if (v !== "") out[inp.dataset.key] = inp.type === "number" ? parseFloat(v) : v; });
+    return out;
+  }
+
+  $("edit-grid").addEventListener("click", (e) => {
+    const b = e.target.closest(".etool"); if (!b || b.classList.contains("is-off")) return;
+    buzz(8);
+    const tool = (TOOLS || []).find((t) => t.id === b.dataset.tool); if (!tool) return;
+    if (tool.params && tool.params.length) openParam(tool); else runTool(tool.id, {});
+  });
+  $("eparam-go").addEventListener("click", () => {
+    if (!pendingTool) return;
+    const p = collectParams();
+    $("eparam-sheet").hidden = true; $("sheet-scrim").hidden = true;
+    runTool(pendingTool.id, p);
+  });
+  $("eparam-close").addEventListener("click", () => { $("eparam-sheet").hidden = true; $("sheet-scrim").hidden = true; });
+  $("edit-pick-btn").addEventListener("click", openPicker);
+  $("efile-close").addEventListener("click", closePicker);
+  $("efile-list").addEventListener("click", (e) => {
+    const b = e.target.closest(".efile-row"); if (!b) return;
+    setPicked({ name: b.dataset.name, size: parseInt(b.dataset.size || "0", 10) });
+    closePicker();
+  });
+  $("etool-cancel").addEventListener("click", () => { if (curJob) api.post("/api/cancel", { jobId: curJob }).catch(() => {}); });
+
+  window.enterEdit = async function () {
+    await ensureTools();
+    renderGrid();
+  };
 })();

@@ -185,6 +185,28 @@
           </div>
         </section>
 
+        <!-- EDIT STUDIO -->
+        <section class="view stack" id="view-edit" aria-label="Edit">
+          <div class="list-head"><h2>Edit</h2></div>
+          <div class="edit-pick">
+            <button class="btn btn--secondary edit-pick-btn" id="edit-pick-btn" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg>
+              Fayl tanlash
+            </button>
+            <span class="edit-picked" id="edit-picked" hidden></span>
+          </div>
+          <p class="edit-note" id="edit-note">Avval kutubxonadan video yoki audio tanlang — keyin kerakli asbobni bosing.</p>
+          <div class="edit-grid" id="edit-grid"></div>
+          <div class="etool-run" id="etool-run" hidden>
+            <div class="etool-run-top">
+              <span id="etool-run-label">Asbob…</span>
+              <button class="icon-btn icon-btn--sm" id="etool-cancel" type="button" aria-label="Bekor qilish">✕</button>
+            </div>
+            <div class="etool-bar"><i id="etool-bar-fill"></i></div>
+            <span class="etool-pct" id="etool-pct">0%</span>
+          </div>
+        </section>
+
         <!-- SETTINGS -->
         <section class="view" id="view-settings" aria-label="Sozlamalar">
           <div class="list-head"><h2>Sozlamalar</h2></div>
@@ -308,6 +330,10 @@
         <button class="tab" data-tab="library">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V6M9 19V6m5 13V9m5 10-2.5-9"/></svg>
           Kutubxona
+        </button>
+        <button class="tab" data-tab="edit">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m14 4 6 6M3 21l3.5-.8L20 6.7a2 2 0 0 0 0-2.8l-.9-.9a2 2 0 0 0-2.8 0L3.8 16.5 3 21Z"/><path d="M15 5 19 9"/></svg>
+          Edit
         </button>
         <button class="tab" data-tab="settings">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M19 12a7 7 0 0 0-.14-1.4l1.8-1.4-1.8-3.1-2.2.8a7 7 0 0 0-2.4-1.4L13.9 3h-3.8l-.35 2.3a7 7 0 0 0-2.4 1.4l-2.2-.8-1.8 3.1 1.8 1.4A7 7 0 0 0 5 12c0 .48.05.95.14 1.4l-1.8 1.4 1.8 3.1 2.2-.8a7 7 0 0 0 2.4 1.4l.35 2.3h3.8l.35-2.3a7 7 0 0 0 2.4-1.4l2.2.8 1.8-3.1-1.8-1.4c.09-.45.14-.92.14-1.4Z"/></svg>
@@ -527,17 +553,77 @@
       </div>
     </div>
     <!-- montage (edit) sheet -->
-    <div class="sheet" id="edit-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="edit-title">
-      <div class="sheet-head"><h2 id="edit-title">Montaj</h2><button class="icon-btn" id="edit-close" type="button" aria-label="Yopish">✕</button></div>
-      <div class="edit-form">
-        <div class="ef-row"><span>Boshlanishi (son)</span><input id="ef-start" type="number" min="0" step="0.1" placeholder="0"></div>
-        <div class="ef-row"><span>Tugashi (son)</span><input id="ef-end" type="number" min="0" step="0.1" placeholder="masalan 8"></div>
-        <div class="ef-row"><span>Tezlik (0.5–2)</span><input id="ef-speed" type="number" min="0.5" max="2" step="0.1" placeholder="1"></div>
-        <div class="ef-row"><span>Kenglik (px)</span><input id="ef-width" type="number" min="2" step="2" placeholder="720"></div>
-        <div class="ef-row"><span>Aylantirish</span><select id="ef-rotate"><option value="">—</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></div>
-        <div class="ef-row"><span>Matn (ustiga)</span><input id="ef-text" type="text" maxlength="40" placeholder="suv belgisi/sarlavha"></div>
+    <div class="sheet sheet--edit" id="edit-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="edit-title">
+      <div class="sheet-grab" aria-hidden="true"></div>
+      <div class="edit-head">
+        <div class="edit-head-txt">
+          <h2 id="edit-title">Montaj</h2>
+          <p class="edit-file" id="edit-file">—</p>
+        </div>
+        <button class="icon-btn" id="edit-close" type="button" aria-label="Yopish">✕</button>
       </div>
-      <button class="btn btn--primary" id="edit-go" type="button" style="margin-top:12px">Montajni bajarish</button>
+      <div class="edit-body">
+        <section class="edit-sec">
+          <div class="edit-sec-hd"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/></svg><span>Kesish</span></div>
+          <div class="trim-row">
+            <label class="trim-field"><span>Boshi (son)</span><input id="ef-start" type="number" min="0" step="0.1" inputmode="decimal" placeholder="0"></label>
+            <span class="trim-arrow" aria-hidden="true">→</span>
+            <label class="trim-field"><span>Oxiri (son)</span><input id="ef-end" type="number" min="0" step="0.1" inputmode="decimal" placeholder="masalan 8"></label>
+          </div>
+          <p class="edit-hint">Bo'sh qoldirsangiz butun video olinadi.</p>
+        </section>
+        <section class="edit-sec">
+          <div class="edit-sec-hd"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m13 2-3 7h5l-3 7M10 6H4m16 4h-4"/></svg><span>Tezlik</span></div>
+          <div class="chip-row" id="ef-speed-chips" data-value="">
+            <button class="chip" type="button" data-v="0.5">0.5×</button>
+            <button class="chip" type="button" data-v="0.75">0.75×</button>
+            <button class="chip is-on" type="button" data-v="1">1×</button>
+            <button class="chip" type="button" data-v="1.5">1.5×</button>
+            <button class="chip" type="button" data-v="2">2×</button>
+          </div>
+        </section>
+        <section class="edit-sec">
+          <div class="edit-sec-hd"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-3-6.7M21 4v4h-4"/></svg><span>Aylantirish</span></div>
+          <div class="chip-row" id="ef-rotate-chips" data-value="">
+            <button class="chip is-on" type="button" data-v="">0°</button>
+            <button class="chip" type="button" data-v="90">90°</button>
+            <button class="chip" type="button" data-v="180">180°</button>
+            <button class="chip" type="button" data-v="270">270°</button>
+          </div>
+        </section>
+        <section class="edit-sec">
+          <div class="edit-sec-hd"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V4h4M20 8V4h-4M4 16v4h4M20 16v4h-4"/></svg><span>O'lcham</span></div>
+          <div class="chip-row" id="ef-width-chips" data-value="">
+            <button class="chip is-on" type="button" data-v="">Asl</button>
+            <button class="chip" type="button" data-v="480">480p</button>
+            <button class="chip" type="button" data-v="720">720p</button>
+            <button class="chip" type="button" data-v="1080">1080p</button>
+          </div>
+        </section>
+        <section class="edit-sec">
+          <div class="edit-sec-hd"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7V5h16v2M9 20h6M12 5v15"/></svg><span>Matn qo'shish</span></div>
+          <input class="edit-text" id="ef-text" type="text" maxlength="40" placeholder="Videoning pastiga yozuv (sarlavha yoki suv belgisi)">
+        </section>
+      </div>
+      <div class="edit-foot">
+        <p class="edit-summary" id="edit-summary">Hech narsa tanlanmadi</p>
+        <button class="btn btn--primary" id="edit-go" type="button">Montajni bajarish</button>
+      </div>
+    </div>
+
+    <!-- edit: file picker sheet -->
+    <div class="sheet" id="efile-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="efile-title">
+      <div class="sheet-grab" aria-hidden="true"></div>
+      <div class="sheet-head"><h2 id="efile-title">Fayl tanlang</h2><button class="icon-btn" id="efile-close" type="button" aria-label="Yopish">✕</button></div>
+      <div class="efile-list" id="efile-list"></div>
+    </div>
+
+    <!-- edit: tool param sheet -->
+    <div class="sheet" id="eparam-sheet" hidden role="dialog" aria-modal="true" aria-labelledby="eparam-title">
+      <div class="sheet-grab" aria-hidden="true"></div>
+      <div class="sheet-head"><h2 id="eparam-title">Asbob</h2><button class="icon-btn" id="eparam-close" type="button" aria-label="Yopish">✕</button></div>
+      <div class="eparam-body" id="eparam-body"></div>
+      <button class="btn btn--primary" id="eparam-go" type="button">Bajarish</button>
     </div>
 
     <!-- upload (telegram/webdav) sheet -->
