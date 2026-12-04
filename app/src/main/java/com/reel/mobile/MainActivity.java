@@ -526,10 +526,14 @@ public class MainActivity extends Activity {
      * Falls back to a byte copy on the rare ROM where symlink() is refused.
      */
     private void linkInto(File dir, String name, String libName) {
-        File link = new File(dir, name);
-        if (link.exists()) return;
         File real = new File(getApplicationInfo().nativeLibraryDir, libName);
         if (!real.isFile()) return;
+        File link = new File(dir, name);
+        // Always (re)point the link at the CURRENT nativeLibraryDir. On an in-place
+        // update the app's /data/app/~~<hash>/lib dir changes, so a symlink made by
+        // a previous install dangles and ffmpeg_bin() falls back to bare "ffmpeg".
+        if (link.exists() && !isStale(link, real)) return;
+        link.delete();
         try {
             android.system.Os.symlink(real.getAbsolutePath(), link.getAbsolutePath());
             return;
@@ -545,6 +549,15 @@ public class MainActivity extends Activity {
             link.setExecutable(true, false);
         } catch (Exception ignored) {
             /* no ffmpeg: downloads still work for single-file formats */
+        }
+    }
+
+    /** True if the symlink does not resolve to the current real file (dangling). */
+    private boolean isStale(File link, File real) {
+        try {
+            return !link.getCanonicalPath().equals(real.getCanonicalPath());
+        } catch (Exception e) {
+            return true;
         }
     }
 
