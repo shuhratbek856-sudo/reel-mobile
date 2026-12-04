@@ -661,6 +661,30 @@ def search_query(q: str, n: int = 18) -> dict:
     return {"ok": True, "results": out}
 
 
+def formats_for(url: str) -> dict:
+    """List every downloadable format for a URL (advanced quality control)."""
+    import yt_dlp  # local: honours engine hot-update
+    opts = {"quiet": True, "no_warnings": True, "simulate": True, "noplaylist": True}
+    ck = DATA / "cookies.txt"
+    if ck.exists():
+        opts["cookiefile"] = str(ck)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[:200]}
+    out = []
+    for f in (info.get("formats") or []):
+        out.append({
+            "id": f.get("format_id"), "ext": f.get("ext"),
+            "res": f.get("resolution") or (str(f.get("height")) + "p" if f.get("height") else ""),
+            "fps": f.get("fps"), "vcodec": f.get("vcodec"), "acodec": f.get("acodec"),
+            "size": f.get("filesize") or f.get("filesize_approx"),
+            "note": f.get("format_note") or "", "label": f.get("format") or "",
+        })
+    return {"ok": True, "title": info.get("title"), "formats": out}
+
+
 AUDIO_OUT = {"mp3": "mp3", "m4a": "m4a", "flac": "flac", "ogg": "ogg", "wav": "wav"}
 
 
@@ -1204,6 +1228,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not q:
                     return self._json({"error": "So'ro'v bo'sh"}, 400)
                 return self._json(search_query(q, body.get("n", 18)))
+            if path == "/api/formats":
+                url = str(body.get("url", "")).strip()
+                if not is_public_http_url(url):
+                    return self._json({"error": "Yaroqli havola kerak"}, 400)
+                return self._json(formats_for(url))
             if path == "/api/convert":
                 file = str(body.get("file", "")).strip()
                 op = str(body.get("op", "")).strip().lower()

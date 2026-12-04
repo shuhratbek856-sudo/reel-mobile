@@ -477,6 +477,13 @@ h1.h1--sm { font-size: 24px; }
 .ig-row.on .ig-dot { background: #2fbf5f; }
 .ig-status { font-size: 13px; color: var(--text); flex: 1; }
 .log-box { margin: 8px 0; padding: 10px 12px; max-height: 180px; overflow: auto; border-radius: var(--radius-md); background: var(--panel-soft); color: var(--text-muted); font: 11px/1.5 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
+.fmt-list { display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; margin: 8px 0; padding: 4px; border-radius: var(--radius-md); background: var(--panel-soft); }
+.fmt-item { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; min-height: 40px; padding: 6px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: 13px; cursor: pointer; }
+.fmt-item:hover { background: var(--accent-muted); }
+.fmt-item.is-on { background: var(--accent); color: var(--on-accent); }
+.fi-id { flex: none; min-width: 44px; font: 12px ui-monospace, monospace; opacity: 0.75; }
+.fi-main { flex: 1; min-width: 0; }
+.fmt-loading { padding: 10px; font-size: 12.5px; color: var(--text-muted); }
 .file-list { display: flex; flex-direction: column; gap: 6px; }
 /* the Video↔Audio switch gets a soft cross-move instead of a hard cut */
 .file-list.swap { animation: list-swap var(--duration-slow) var(--ease-out) both; }

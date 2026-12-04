@@ -51,6 +51,7 @@ const state = {
   probeTok: 0,
   libKind: "video",
   homeMode: "video",
+  formatId: "",
   presets: [],
   lastMedia: null,
   startedAt: null,
@@ -548,6 +549,8 @@ function renderVideo() {
   else { thumb.removeAttribute("src"); thumb.alt = ""; }
   const plRow = $("opt-playlist-row");
   if (plRow) { plRow.hidden = !p.isPlaylist; if (!p.isPlaylist) $("opt-playlist").checked = false; }
+  state.formatId = "";
+  if ($("fmt-list")) { $("fmt-list").hidden = true; $("fmt-list").textContent = ""; }
 
   /* Two independent rows: video quality (one always selected, default 720p) and
      audio (optional, none selected — tap again to deselect). Selecting audio
@@ -641,6 +644,7 @@ function buildOpts() {
   if ($("opt-h264") && $("opt-h264").checked) o.prefer_h264 = true;
   if ($("opt-loud") && $("opt-loud").checked) o.loudnorm = true;
   if ($("opt-playlist") && $("opt-playlist").checked) o.playlist = true;
+  if (state.formatId) o.format = state.formatId;
   const br = document.querySelector("#brate-chips .brate.is-on");
   if (br && ["mp3", "m4a"].includes(state.preset)) o.audio_bitrate = br.dataset.br;
   return o;
@@ -2487,6 +2491,41 @@ if ($("log-copy")) $("log-copy").addEventListener("click", () => {
 if ($("log-clear")) $("log-clear").addEventListener("click", async () => {
   try { await api.post("/api/log", { clear: true }); loadLog(); toast("✓ Tozalandi"); }
   catch { toast("✕ Tozalanmadi"); }
+});
+
+/* ---------- advanced format picker ---------- */
+function fmtLabel(f) {
+  const both = f.vcodec && f.vcodec !== "none" && f.acodec && f.acodec !== "none";
+  const kind = both ? "video+audio" : (f.vcodec && f.vcodec !== "none" ? "video" : "audio");
+  const size = f.size ? " · " + fmtBytes(f.size) : "";
+  return `${f.res || "?"}${f.fps ? " " + f.fps + "fps" : ""} · ${f.ext} · ${kind}${size}`;
+}
+if ($("fmt-load")) $("fmt-load").addEventListener("click", async () => {
+  const p = state.probe; if (!p || !p.url) return;
+  const list = $("fmt-list"); const b = $("fmt-load"); b.disabled = true;
+  if (!list.hidden && list.dataset.loaded) { list.hidden = true; b.disabled = false; return; }
+  list.textContent = ""; list.hidden = false;
+  list.innerHTML = '<div class="fmt-loading">Formatlar yuklanmoqda…</div>';
+  try {
+    const r = await api.post("/api/formats", { url: p.url });
+    list.textContent = "";
+    if (!r.ok || !r.formats || !r.formats.length) { list.innerHTML = '<div class="fmt-loading">✕ ' + (r.error || "format yo'q") + "</div>"; return; }
+    for (const f of r.formats) {
+      const row = document.createElement("button");
+      row.type = "button"; row.className = "fmt-item";
+      row.innerHTML = `<span class="fi-id">${esc(String(f.id))}</span><span class="fi-main">${esc(fmtLabel(f))}</span>`;
+      row.addEventListener("click", () => {
+        state.formatId = String(f.id);
+        list.querySelectorAll(".fmt-item").forEach((x) => x.classList.remove("is-on"));
+        row.classList.add("is-on");
+        if ($("vopt-badge")) paintVoptBadge();
+        toast("✓ Format: " + f.id);
+      });
+      list.appendChild(row);
+    }
+    list.dataset.loaded = "1";
+  } catch (ex) { list.innerHTML = '<div class="fmt-loading">✕ ' + ex.message + "</div>"; }
+  finally { b.disabled = false; }
 });
 if ($("repo-save")) $("repo-save").addEventListener("click", () => {
   if (!(window.ReelBridge && ReelBridge.setRepo)) return;
