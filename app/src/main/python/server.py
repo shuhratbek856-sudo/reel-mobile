@@ -727,37 +727,185 @@ def download_photos(url: str, kind: str = "photos") -> dict:
     return {"ok": True, "count": len(saved), "files": saved}
 
 
-def search_query(q: str, n: int = 18) -> dict:
-    """Run a site search through yt-dlp (ytsearchN:) and return a light list.
-    Retries once (newest-first) on an empty result — YouTube search occasionally
-    returns nothing on the first hit; a socket timeout stops a hung request from
-    looking like a freeze."""
+def _flat_thumb(e: dict) -> str:
+    """Best small thumbnail for a flat search/playlist entry (no per-video probe)."""
+    for t in (e.get("thumbnails") or []):
+        if t.get("url"):
+            return t["url"]
+    u = e.get("url") or e.get("webpage_url") or ""
+    m = re.search(r"(?:v=|youtu\.be/|/shorts/|/embed/|/live/)([\w-]{11})", u)
+    if m:
+        return f"https://i.ytimg.com/vi/{m.group(1)}/hqdefault.jpg"
+    return ""
+
+
+def search_query(q: str, n: int = 30) -> dict:
+    """Site search through yt-dlp. If q is a YouTube channel/playlist/videos URL,
+    list ALL its videos (flat, no per-video probe). Otherwise run a keyword search
+    (up to 30) and retry newest-first on an empty hit. Every result carries a small
+    thumbnail so the UI can show a proper card instead of a bare download button."""
     import yt_dlp  # local: honours engine hot-update
-    n = max(1, min(30, int(n or 18)))
+    q = (q or "").strip()
+    if not q:
+        return {"ok": False, "error": "So'rovni yozing"}
+    n = max(1, min(1000, int(n or 30)))
     base = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
-            "skip_download": True, "ignoreerrors": True, "socket_timeout": 20}
+            "skip_download": True, "ignoreerrors": True, "socket_timeout": 25,
+            "extractor_args": {"youtube": {"lazy_playlist": True}}}
     ck = DATA / "cookies.txt"
     if ck.exists():
         base["cookiefile"] = str(ck)
-    out: list[dict] = []
-    err = ""
-    for prefix in (f"ytsearch{n}:{q}", f"ytsearchdate{n}:{q}"):
-        try:
-            with yt_dlp.YoutubeDL(base) as ydl:
-                info = ydl.extract_info(prefix, download=False) or {}
-        except Exception as exc:  # noqa: BLE001
-            err = str(exc)[:200]
-            continue
+
+    def collect(info: dict, limit: int) -> list[dict]:
+        rows: list[dict] = []
         for e in (info.get("entries") or []):
             if not e:
                 continue
-            out.append({"title": e.get("title") or "", "url": e.get("url") or e.get("webpage_url") or "",
-                        "duration": e.get("duration"), "site": e.get("extractor_key") or e.get("ie_key") or ""})
-        if out:
-            break
+            url = e.get("url") or e.get("webpage_url") or ""
+            if not url and e.get("id"):
+                url = "https://www.youtube.com/watch?v=" + str(e["id"])
+            rows.append({"title": e.get("title") or "", "url": url,
+                         "duration": e.get("duration"),
+                         "channel": e.get("channel") or e.get("uploader") or e.get("artist") or "",
+                         "site": e.get("extractor_key") or e.get("ie_key") or "YouTube",
+                         "thumbnail": _flat_thumb(e)})
+            if len(rows) >= limit:
+                break
+        return rows
+
+    out: list[dict] = []
+    err = ""
+    low = q.lower()
+    is_url = low.startswith("http://") or low.startswith("https://")
+    try:
+        if is_url:
+            # channel / @handle/videos / playlist: pull the whole flat list
+            opts = dict(base)
+            opts["playlist_items"] = f"1-{n}"
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(q, download=False) or {}
+            out = collect(info, n)
+            if not out and info.get("title"):
+                out = collect({"entries": [info]}, n)
+        else:
+            prefixes = (f"ytsearchall:{q}",) if n >= 200 else (f"ytsearch{n}:{q}", f"ytsearchdate{n}:{q}")
+            for prefix in prefixes:
+                try:
+                    with yt_dlp.YoutubeDL(base) as ydl:
+                        info = ydl.extract_info(prefix, download=False) or {}
+                    out = collect(info, n)
+                except Exception as exc:  # noqa: BLE001
+                    err = str(exc)[:200]
+                    continue
+                if out:
+                    break
+    except Exception as exc:  # noqa: BLE001
+        err = str(exc)[:200]
+
     if not out:
         return {"ok": False, "error": err or "Natija topilmadi — YouTube javob bermadi; kanal/post havolasini to'g'ridan-to'g'ri yopishtirib ko'ring"}
     return {"ok": True, "results": out}
+
+
+SEARCH_JOBS: dict[str, dict] = {}
+SEARCH_LOCK = threading.Lock()
+
+
+def _start_search(q: str, limit: int = 1000) -> dict:
+    """Start a background search that pages through results incrementally, so the
+    UI can show them as they arrive (infinite scroll) instead of blocking on one
+    slow request for all of them."""
+    q = (q or "").strip()
+    if not q:
+        return {"ok": False, "error": "So'rovni yozing"}
+    limit = max(1, min(1500, int(limit or 1000)))
+    sid = uuid.uuid4().hex[:12]
+    job = {"q": q, "limit": limit, "results": [], "done": False, "error": "",
+           "lock": threading.Lock()}
+    with SEARCH_LOCK:
+        SEARCH_JOBS[sid] = job
+        for k in list(SEARCH_JOBS.keys())[:-8]:  # keep only the 8 newest
+            del SEARCH_JOBS[k]
+    threading.Thread(target=_search_worker, args=(sid, q, limit), daemon=True).start()
+    return {"ok": True, "id": sid}
+
+
+def _search_worker(sid: str, q: str, limit: int) -> None:
+    """Page the search in growing chunks so results stream into the UI instead of
+    arriving in one slow batch. Each chunk appends only the entries not seen yet."""
+    import yt_dlp  # local: honours engine hot-update
+    job = SEARCH_JOBS.get(sid)
+    if not job:
+        return
+    base = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
+            "skip_download": True, "ignoreerrors": True, "socket_timeout": 25}
+    ck = DATA / "cookies.txt"
+    if ck.exists():
+        base["cookiefile"] = str(ck)
+    low = q.lower()
+    is_url = low.startswith("http://") or low.startswith("https://")
+    seen: set[str] = set()
+
+    def ingest(info: dict) -> bool:
+        for e in (info.get("entries") or []):
+            if not e:
+                continue
+            url = e.get("url") or e.get("webpage_url") or ""
+            if not url and e.get("id"):
+                url = "https://www.youtube.com/watch?v=" + str(e["id"])
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            row = {"title": e.get("title") or "", "url": url,
+                   "duration": e.get("duration"),
+                   "channel": e.get("channel") or e.get("uploader") or e.get("artist") or "",
+                   "site": e.get("extractor_key") or e.get("ie_key") or "YouTube",
+                   "thumbnail": _flat_thumb(e)}
+            with job["lock"]:
+                job["results"].append(row)
+                if len(job["results"]) >= limit:
+                    return True
+        return False
+
+    steps = [s for s in (30, 90, 200, 400, 700, 1000) if s <= limit] or [limit]
+    if steps[-1] < limit:
+        steps.append(limit)
+    try:
+        for step in steps:
+            opts = dict(base)
+            if is_url:
+                opts["playlist_items"] = f"1-{step}"
+                target = q
+            else:
+                target = f"ytsearch{step}:{q}"
+            try:
+                with yt_dlp.YoutubeDL(opts) as ydl:
+                    info = ydl.extract_info(target, download=False) or {}
+                if ingest(info):
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception as exc:  # noqa: BLE001
+        with job["lock"]:
+            if not job["results"]:
+                job["error"] = str(exc)[:200]
+    finally:
+        with job["lock"]:
+            job["done"] = True
+
+
+def _search_results(sid: str, after: int) -> dict:
+    """Return the slice of a running search's results newer than `after`."""
+    with SEARCH_LOCK:
+        job = SEARCH_JOBS.get(sid)
+    if not job:
+        return {"ok": False, "error": "Qidiruv topilmadi (muddati o'tdi)"}
+    after = max(0, int(after or 0))
+    with job["lock"]:
+        total = len(job["results"])
+        batch = job["results"][after:after + 200]
+        return {"ok": True, "results": batch, "total": total,
+                "done": job["done"], "error": job["error"]}
 
 
 def edit_media(file: str, p: dict) -> dict:
@@ -1813,7 +1961,7 @@ class Handler(BaseHTTPRequestHandler):
                 q = str(body.get("q", "")).strip()
                 if not q:
                     return self._json({"error": "So'ro'v bo'sh"}, 400)
-                return self._json(search_query(q, body.get("n", 18)))
+                return self._json(_start_search(q, body.get("limit", 1000)))
             if path == "/api/formats":
                 url = str(body.get("url", "")).strip()
                 if not is_public_http_url(url):
@@ -2042,6 +2190,11 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     n = 0
             return self._json({"loggedIn": ck.exists(), "session": n > 0})
+        if path == "/api/search/results":
+            qs = parse_qs(urlsplit(self.path).query)
+            sid = qs.get("id", [""])[0]
+            after = int(qs.get("after", ["0"])[0] or 0)
+            return self._json(_search_results(sid, after))
         if path == "/api/jobs":
             with JOBS_LOCK:
                 items = [{"id": j.id, "status": j.status, "title": j.title,

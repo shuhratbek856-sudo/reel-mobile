@@ -405,14 +405,7 @@ $("link-form").addEventListener("submit", async (e) => {
   if (state.homeMode === "search") {
     const q = $("url").value.trim();
     if (!q) { showErr(err, "✕ So'ro'vni yozing"); return; }
-    const btn = $("analyze"); btn.disabled = true;
-    toast("↓ Qidirilmoqda…");
-    try {
-      const r = await api.post("/api/search", { q, n: 18 });
-      if (r.ok && r.results && r.results.length) { openSearchResults(r.results); }
-      else showErr(err, "✕ " + (r.error || "Natija topilmadi"));
-    } catch (ex) { showErr(err, "✕ " + ex.message); }
-    finally { btn.disabled = false; }
+    await runSearch(q);
     return;
   }
   const url = readUrl($("url"), err);
@@ -508,25 +501,135 @@ function fmtSearchDur(s) {
   s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return (h ? h + ":" : "") + String(m).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
 }
-function openSearchResults(results) {
-  const list = $("search-list"); list.textContent = "";
-  for (const r of results) {
-    const row = document.createElement("button");
-    row.type = "button"; row.className = "search-item";
-    row.innerHTML = `<span class="si-main"><span class="si-title">${esc(r.title || "(nomsiz)")}</span>`
-      + `<span class="si-sub">${esc(r.site || "")}${r.duration ? " · " + fmtSearchDur(r.duration) : ""}</span></span>`
-      + `<span class="si-go">↓</span>`;
-    row.addEventListener("click", () => {
-      closeSearch();
-      setHomeMode("video");
-      $("url").value = r.url || "";
-      $("link-form").requestSubmit ? $("link-form").requestSubmit() : $("analyze").click();
-    });
-    list.appendChild(row);
-  }
+let searchTimer = null;
+async function runSearch(q) {
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+  const list = $("search-list");
+  list.textContent = ""; state.searchSeen = new Set();
+  state.searchQ = q; state.searchId = null; state.searchAfter = 0; state.searchDone = false;
+  setSearchFooter("loading", 0);
   $("search-sheet").hidden = false; $("sheet-scrim").hidden = false;
+  if (!state.searchScrollBound) {
+    state.searchScrollBound = true;
+    list.addEventListener("scroll", () => {
+      if (!state.searchDone && list.scrollTop + list.clientHeight > list.scrollHeight - 240) pollSearchOnce();
+    });
+  }
+  const btn = $("analyze"); if (btn) btn.disabled = true;
+  toast("↓ Qidirilmoqda…");
+  try {
+    const r = await api.post("/api/search", { q, limit: 1000 });
+    if (!r.ok || !r.id) {
+      $("search-sheet").hidden = true; $("sheet-scrim").hidden = true;
+      showErr($("home-error"), "✕ " + (r.error || "Natija topilmadi"));
+      return;
+    }
+    state.searchId = r.id;
+    startSearchPoller();
+  } catch (ex) {
+    $("search-sheet").hidden = true; $("sheet-scrim").hidden = true;
+    showErr($("home-error"), "✕ " + ex.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
-function closeSearch() { $("search-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+function startSearchPoller() {
+  const tick = async () => {
+    await pollSearchOnce();
+    if (!state.searchDone && state.searchId) searchTimer = setTimeout(tick, 1200);
+  };
+  searchTimer = setTimeout(tick, 500);
+}
+async function pollSearchOnce() {
+  if (!state.searchId) return;
+  try {
+    const r = await api.get(`/api/search/results?id=${encodeURIComponent(state.searchId)}&after=${state.searchAfter}`);
+    if (!r.ok) {
+      state.searchDone = true;
+      if (!state.searchAfter) {
+        $("search-sheet").hidden = true; $("sheet-scrim").hidden = true;
+        showErr($("home-error"), "✕ " + (r.error || "Natija topilmadi"));
+      } else {
+        setSearchFooter("error", state.searchAfter);
+      }
+      return;
+    }
+    if (r.results && r.results.length) { appendSearchResults(r.results); state.searchAfter += r.results.length; }
+    state.searchDone = !!r.done;
+    setSearchFooter(state.searchDone ? "done" : "loading", state.searchSeen ? state.searchSeen.size : 0);
+  } catch (e) { /* transient network — keep polling */ }
+}
+function buildSearchRow(r) {
+  const row = document.createElement("button");
+  row.type = "button"; row.className = "search-item";
+  const dur = r.duration ? `<span class="si-dur">${fmtSearchDur(r.duration)}</span>` : "";
+  const img = r.thumbnail
+    ? `<img class="si-img" loading="lazy" decoding="async" src="${esc(r.thumbnail)}" alt="" onerror="this.remove()">`
+    : "";
+  const sub = esc(r.channel || r.site || "");
+  row.innerHTML =
+    `<span class="si-thumb">${img}${dur}</span>`
+    + `<span class="si-main"><span class="si-title">${esc(r.title || "(nomsiz)")}</span>`
+    + `<span class="si-sub">${sub}</span></span>`
+    + `<span class="si-go" aria-label="Yuklab olish"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0l-4-4m4 4l4-4M5 20h14"/></svg></span>`;
+  row.addEventListener("click", () => { closeSearch(); quickDownload(r.url); });
+  return row;
+}
+function appendSearchResults(results) {
+  const list = $("search-list");
+  if (!state.searchSeen) state.searchSeen = new Set();
+  for (const r of results) {
+    if (!r.url || state.searchSeen.has(r.url)) continue;
+    state.searchSeen.add(r.url);
+    list.appendChild(buildSearchRow(r));
+  }
+}
+function setSearchFooter(mode, count) {
+  const old = $("search-more-wrap"); if (old) old.remove();
+  const wrap = document.createElement("div");
+  wrap.id = "search-more-wrap"; wrap.className = "search-more-wrap";
+  const info = document.createElement("p"); info.className = "search-more-info";
+  if (mode === "loading") info.innerHTML = `<span class="search-spin" aria-hidden="true"></span> ${count} ta topildi — davom etmoqda…`;
+  else if (mode === "done") info.textContent = count ? `${count} ta natija (barchasi yuklandi)` : "Natija topilmadi";
+  else info.textContent = `${count} ta — qidiruv to'xtadi`;
+  wrap.appendChild(info);
+  $("search-list").appendChild(wrap);
+}
+function closeSearch() {
+  if (searchTimer) { clearTimeout(searchTimer); searchTimer = null; }
+  $("search-sheet").hidden = true; $("sheet-scrim").hidden = true;
+}
+/* Tap a search result → start the download immediately and land on the Yuklash
+   tab with the loading ring, instead of bouncing back to the home analyzer. */
+async function quickDownload(url) {
+  if (!url) return;
+  try {
+    const { jobId } = await api.post("/api/download", { url, preset: "720", opts: {} });
+    state.job = jobId;
+    state.jobActive = true;
+    state.pollFails = 0;
+    state.viewDoneUnseen = false;
+    state.lastMedia = null;
+    store.set("rm.job", jobId);
+    $("status-title").textContent = "Boshlanmoqda…";
+    $("status-detail").textContent = "720P";
+    $("status-detail").classList.remove("status-detail--warn");
+    setStep("download");
+    $("cancel").disabled = false;
+    $("cancel").textContent = "Bekor qilish";
+    setRing(null);
+    goTab("jobs");
+    startPolling();
+    updateTabActivity();
+  } catch (ex) {
+    if (ex.status === 409 && ex.data && ex.data.duplicate) {
+      toast("● " + (ex.data.error || "Bu video allaqachon kutubxonada"));
+      goTab("library");
+    } else {
+      toast("✕ " + ex.message);
+    }
+  }
+}
 $("search-close").addEventListener("click", closeSearch);
 function goLibraryKind(kind) {
   state.libKind = kind;
@@ -1021,7 +1124,14 @@ async function syncServerJobs() {
       added = true;
     }
     if (added) { capSave(); renderCap(); capChrome(); }
-    if (state.batch.some((it) => it.jobId && CAP_ACTIVE.includes(it.status))) startBatchPolling();
+    const active = state.batch.some((it) => it.jobId && CAP_ACTIVE.includes(it.status));
+    if (active) {
+      state.batchActive = true;
+      startBatchPolling();
+      updateTabActivity();
+      // mini-share downloads must surface on the Yuklash tab, not just the sheet
+      if (state.tab !== "jobs") goTab("jobs");
+    }
   } catch { /* server not reachable yet */ }
 }
 // Coming back from Instagram without a reload should still pick up overlay jobs.
