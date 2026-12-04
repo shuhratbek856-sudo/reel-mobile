@@ -728,25 +728,35 @@ def download_photos(url: str, kind: str = "photos") -> dict:
 
 
 def search_query(q: str, n: int = 18) -> dict:
-    """Run a site search through yt-dlp (ytsearchN:) and return a light list."""
+    """Run a site search through yt-dlp (ytsearchN:) and return a light list.
+    Retries once (newest-first) on an empty result — YouTube search occasionally
+    returns nothing on the first hit; a socket timeout stops a hung request from
+    looking like a freeze."""
     import yt_dlp  # local: honours engine hot-update
     n = max(1, min(30, int(n or 18)))
-    opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
-            "skip_download": True, "ignoreerrors": True}
+    base = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
+            "skip_download": True, "ignoreerrors": True, "socket_timeout": 20}
     ck = DATA / "cookies.txt"
     if ck.exists():
-        opts["cookiefile"] = str(ck)
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(f"ytsearch{n}:{q}", download=False)
-    except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "error": str(exc)[:200]}
-    out = []
-    for e in (info.get("entries") or []):
-        if not e:
+        base["cookiefile"] = str(ck)
+    out: list[dict] = []
+    err = ""
+    for prefix in (f"ytsearch{n}:{q}", f"ytsearchdate{n}:{q}"):
+        try:
+            with yt_dlp.YoutubeDL(base) as ydl:
+                info = ydl.extract_info(prefix, download=False) or {}
+        except Exception as exc:  # noqa: BLE001
+            err = str(exc)[:200]
             continue
-        out.append({"title": e.get("title") or "", "url": e.get("url") or e.get("webpage_url") or "",
-                    "duration": e.get("duration"), "site": e.get("extractor_key") or e.get("ie_key") or ""})
+        for e in (info.get("entries") or []):
+            if not e:
+                continue
+            out.append({"title": e.get("title") or "", "url": e.get("url") or e.get("webpage_url") or "",
+                        "duration": e.get("duration"), "site": e.get("extractor_key") or e.get("ie_key") or ""})
+        if out:
+            break
+    if not out:
+        return {"ok": False, "error": err or "Natija topilmadi — YouTube javob bermadi; kanal/post havolasini to'g'ridan-to'g'ri yopishtirib ko'ring"}
     return {"ok": True, "results": out}
 
 
