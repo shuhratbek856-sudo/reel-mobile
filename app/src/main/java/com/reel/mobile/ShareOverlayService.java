@@ -176,11 +176,29 @@ public class ShareOverlayService extends Service {
                     return;
                 }
                 // video / audio: enqueue, then poll the job so progress shows in the card
-                String jobId = enqueue(url, mode);
-                if (jobId == null) { setStatus("✕ Server javob bermadi"); return; }
+                JSONObject j = enqueue(url, mode);
+                if (j == null) { setStatus("✕ Server javob bermadi — ilovani bir marta oching"); return; }
+                String jobId = j.optString("jobId", null);
+                if (jobId == null) {
+                    setStatus(describe(j));   // show the REAL reason, not a generic failure
+                    return;
+                }
                 pollJob(jobId);
             }
         }).start();
+    }
+
+    /** Turn a server error response into a clear Uzbek line. */
+    private static String describe(JSONObject j) {
+        String err = j.optString("error", "");
+        if (j.optBoolean("duplicate")) return "● Bu allaqachon kutubxonada";
+        if (err.isEmpty()) return "✕ Yuklab bo'lmadi";
+        String low = err.toLowerCase();
+        if (low.contains("login") || low.contains("cookie") || low.contains("private")
+                || low.contains("403") || low.contains("account")) {
+            return "✕ " + err + " — Instagram bo'lsa, avval ilovada 'Kirish' qiling";
+        }
+        return "✕ " + err;
     }
 
     private final Runnable closeRunnable = new Runnable() {
@@ -216,12 +234,11 @@ public class ShareOverlayService extends Service {
         return s.length() > 26 ? s.substring(0, 25) + "…" : s;
     }
 
-    /** POST /api/download; returns the jobId or null. */
-    private String enqueue(String url, String mode) {
+    /** POST /api/download; returns the parsed server response (or null if unreachable). */
+    private JSONObject enqueue(String url, String mode) {
         String preset = "audio".equals(mode) ? "mp3" : "best";
         String body = "{\"url\":\"" + esc(url) + "\",\"preset\":\"" + preset + "\",\"opts\":{}}";
-        JSONObject j = postJson("/api/download", body);
-        return j == null ? null : j.optString("jobId", null);
+        return postJson("/api/download", body);
     }
 
     /** photos/stories are synchronous; returns a short Uzbek result line. */
