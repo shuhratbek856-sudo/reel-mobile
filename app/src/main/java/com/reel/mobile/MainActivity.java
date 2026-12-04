@@ -331,12 +331,15 @@ public class MainActivity extends Activity {
         /* 2. Termux libraries. One-time unpack of the 91 dependencies ffmpeg
               needs. Marker file keeps reinstall cost at zero. */
         File tmxStamp = new File(tmxlib, ".done");
-        if (!tmxStamp.exists()) {
+        // Re-extract whenever the app version changes, so ffmpeg's library
+        // closure (e.g. the libcurl + nghttp2/idn2/ssh2 deps we added) reaches
+        // installs that already unpacked the old set.
+        if (!slurp(tmxStamp).equals(BuildConfig.VERSION_NAME)) {
             setBoot("Kutubxonalar ochilmoqda…\n\nBu bir marta, ~30 soniya");
             deleteRecursive(tmxlib);
             tmxlib.mkdirs();
             unzipAsset("tmxlib.zip", tmxlib);
-            write(tmxStamp, "1");
+            write(tmxStamp, BuildConfig.VERSION_NAME);
         }
 
         /* 3. ffmpeg entry points. The binaries themselves must stay in
