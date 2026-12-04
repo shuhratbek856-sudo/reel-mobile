@@ -154,6 +154,26 @@ def run_ffmpeg(args: list[str], timeout: int = 120) -> tuple[int, str]:
         return 1, str(exc)[:300]
 
 
+_FF_OK: bool | None = None
+
+
+def ffmpeg_available() -> bool:
+    """Is the bundled ffmpeg actually runnable? yt-dlp needs it to merge separate
+    video+audio streams; if it cannot run we prefer a single progressive format so
+    downloads still succeed (this fixes the 'ffmpeg is not installed' abort on
+    devices where the ffmpeg binary is present but not executable)."""
+    global _FF_OK
+    if _FF_OK is not None:
+        return _FF_OK
+    try:
+        cp = subprocess.run([ffmpeg_bin(), "-hide_banner", "-version"],
+                            capture_output=True, text=True, timeout=15)
+        _FF_OK = cp.returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        _FF_OK = False
+    return _FF_OK
+
+
 def is_public_http_url(url: str) -> bool:
     """Reject non-http(s), credentials, localhost and non-public targets (SSRF)."""
     try:
@@ -324,6 +344,13 @@ def ydl_opts_for(job: "Job") -> dict:
     fmt = str(o.get("format", "")).strip()
     if fmt and re.fullmatch(r"[A-Za-z0-9_\-./+]+", fmt):
         extra["format"] = fmt
+
+    # If the bundled ffmpeg cannot run (seen on some devices: binary present but
+    # not executable -> yt-dlp aborts "ffmpeg is not installed" when it must merge
+    # separate video+audio), prefer a SINGLE progressive file so downloads still
+    # succeed without ffmpeg. Only for video, only when no explicit format chosen.
+    if not fmt and job.preset not in AUDIO_PRESETS and not ffmpeg_available():
+        extra["format"] = "b[acodec!=none][vcodec!=none]/bv*+ba/b"
 
     # Codec preference for the merged output (hardware decode fallback).
     if o.get("prefer_h264") and job.preset not in AUDIO_PRESETS:
@@ -1195,6 +1222,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app_manifest())
         if path == "/api/engine":
             return self._json(engine_status())
+        if path == "/api/ffmpeg":
+            ok = ffmpeg_available()
+            return self._json({"available": ok, "location": ffmpeg_opts().get("ffmpeg_location", "")})
         if path == "/api/auth":
             ck = DATA / "cookies.txt"
             n = 0
