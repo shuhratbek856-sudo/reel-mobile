@@ -591,6 +591,108 @@ def download_photos(url: str, kind: str = "photos") -> dict:
     return {"ok": True, "count": len(saved), "files": saved}
 
 
+def search_query(q: str, n: int = 18) -> dict:
+    """Run a site search through yt-dlp (ytsearchN:) and return a light list."""
+    import yt_dlp  # local: honours engine hot-update
+    n = max(1, min(30, int(n or 18)))
+    opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
+            "skip_download": True, "ignoreerrors": True}
+    ck = DATA / "cookies.txt"
+    if ck.exists():
+        opts["cookiefile"] = str(ck)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{n}:{q}", download=False)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)[:200]}
+    out = []
+    for e in (info.get("entries") or []):
+        if not e:
+            continue
+        out.append({"title": e.get("title") or "", "url": e.get("url") or e.get("webpage_url") or "",
+                    "duration": e.get("duration"), "site": e.get("extractor_key") or e.get("ie_key") or ""})
+    return {"ok": True, "results": out}
+
+
+AUDIO_OUT = {"mp3": "mp3", "m4a": "m4a", "flac": "flac", "ogg": "ogg", "wav": "wav"}
+
+
+def convert_media(file: str, op: str, p: dict) -> dict:
+    """ffmpeg transformations on a saved file. Returns {ok,name,src} or {error}."""
+    src = resolve_media(file)
+    if src is None:
+        return {"error": "Fayl topilmadi"}
+    stamp = int(time.time() * 1000) % 100000000
+    out = None
+    args = None
+    try:
+        if op == "trim":
+            start = max(0.0, float(p.get("start", 0) or 0))
+            end = max(start + 0.5, float(p.get("end", 0) or 0))
+            out = DOWNLOAD_DIR / f"{src.stem[:60]}_trim{stamp}{src.suffix}"
+            args = ["-y", "-ss", str(start), "-to", str(end), "-i", str(src), "-c", "copy", str(out)]
+        elif op == "speed":
+            f = min(2.0, max(0.5, float(p.get("factor", 1) or 1)))
+            out = DOWNLOAD_DIR / f"{src.stem[:60]}_x{int(f*100)}{stamp}.mp4"
+            args = ["-y", "-i", str(src), "-filter_complex",
+                    f"[0:v]setpts=PTS/{f}[v];[0:a]atempo={f}[a]",
+                    "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast",
+                    "-c:a", "aac", str(out)]
+        elif op == "reverse":
+            out = DOWNLOAD_DIR / f"{src.stem[:60]}_rev{stamp}.mp4"
+            args = ["-y", "-i", str(src), "-vf", "reverse", "-af", "areverse",
+                    "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(out)]
+        elif op == "audio":
+            fmt = str(p.get("format", "mp3")).lower()
+            if fmt not in AUDIO_OUT:
+                return {"error": "Noma'lum audio format"}
+            out = DOWNLOAD_DIR / f"{src.stem[:60]}_{fmt}{stamp}.{fmt}"
+            codec = {"mp3": "libmp3lame", "m4a": "aac", "flac": "flac",
+                     "ogg": "libvorbis", "wav": "pcm_s16le"}[fmt]
+            args = ["-y", "-i", str(src), "-vn", "-acodec", codec, "-q:a", "2", str(out)]
+        elif op == "webp":
+            out = DOWNLOAD_DIR / f"{src.stem[:60]}_webp{stamp}.webp"
+            args = ["-y", "-i", str(src), "-vf", "scale=480:-1:flags=lanczos",
+                    "-loop", "0", "-c:v", "libwebp", "-quality", "80", str(out)]
+        elif op == "scale":
+            w = max(1, int(p.get("width", 720) or 720))
+            out = DOWNLOAD_DIR / f"{src.stem[:60]}_{w}p{stamp}.mp4"
+            args = ["-y", "-i", str(src), "-vf", f"scale={w}:-2",
+                    "-c:v", "libx264", "-preset", "veryfast", "-c:a", "copy", str(out)]
+        elif op == "merge":
+            files = p.get("files") or []
+            if len(files) < 2:
+                return {"error": "Birlashtirish uchun kamida 2 fayl kerak"}
+            paths = []
+            for fn in files[:10]:
+                r = resolve_media(fn)
+                if r is None:
+                    return {"error": f"Topilmadi: {fn}"}
+                paths.append(r)
+            out = DOWNLOAD_DIR / f"merged_{stamp}.mp4"
+            inp = []
+            for r in paths:
+                inp += ["-i", str(r)]
+            n = len(paths)
+            fc = "".join(f"[{i}:v:0][{i}:a:0]" for i in range(n)) + f"concat=n={n}:v=1:a=1[v][a]"
+            args = ["-y", *inp, "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
+                    "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(out)]
+        else:
+            return {"error": "Noma'lum amaliyot"}
+    except (TypeError, ValueError):
+        return {"error": "Parametr xato"}
+    if args is None or out is None:
+        return {"error": "Rejalashtirilmadi"}
+    rc, err = run_ffmpeg(args, timeout=600)
+    if rc != 0 or not out.is_file() or out.stat().st_size < 128:
+        try:
+            out.unlink()
+        except OSError:
+            pass
+        return {"error": (err or "ffmpeg xato")[:300]}
+    return {"ok": True, "name": out.name, "src": "/media/" + quote(out.name)}
+
+
 # yt-dlp names its per-format fragments "<title> [id].f398.mp4" and the merge
 # scratch file "<title> [id].temp.mp4". Both end in a real media extension, so a
 # suffix test alone lets them into the library as unplayable "duplicates" of a
@@ -961,6 +1063,17 @@ class Handler(BaseHTTPRequestHandler):
                 if not is_public_http_url(url):
                     return self._json({"error": "Yaroqli public http/https havola kerak"}, 400)
                 return self._json(download_photos(url, kind))
+            if path == "/api/search":
+                q = str(body.get("q", "")).strip()
+                if not q:
+                    return self._json({"error": "So'ro'v bo'sh"}, 400)
+                return self._json(search_query(q, body.get("n", 18)))
+            if path == "/api/convert":
+                file = str(body.get("file", "")).strip()
+                op = str(body.get("op", "")).strip().lower()
+                if not file or not op:
+                    return self._json({"error": "file/op kerak"}, 400)
+                return self._json(convert_media(file, op, body.get("params") or {}))
             if path == "/api/download":
                 url = str(body.get("url", "")).strip()
                 preset = str(body.get("preset", "best")).strip().lower()

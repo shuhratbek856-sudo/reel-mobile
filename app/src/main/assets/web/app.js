@@ -387,6 +387,19 @@ function readUrl(input, errEl) {
 $("link-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const err = $("home-error");
+  if (state.homeMode === "search") {
+    const q = $("url").value.trim();
+    if (!q) { showErr(err, "✕ So'ro'vni yozing"); return; }
+    const btn = $("analyze"); btn.disabled = true;
+    toast("↓ Qidirilmoqda…");
+    try {
+      const r = await api.post("/api/search", { q, n: 18 });
+      if (r.ok && r.results && r.results.length) { openSearchResults(r.results); }
+      else showErr(err, "✕ " + (r.error || "Natija topilmadi"));
+    } catch (ex) { showErr(err, "✕ " + ex.message); }
+    finally { btn.disabled = false; }
+    return;
+  }
   const url = readUrl($("url"), err);
   if (!url) return;
   const btn = $("analyze");
@@ -429,7 +442,7 @@ $("link-form").addEventListener("submit", async (e) => {
 });
 function setHomeMode(mode) {
   state.homeMode = mode;
-  const map = { video: "act-video", photos: "act-rasm", stories: "act-hikoya" };
+  const map = { video: "act-video", photos: "act-rasm", stories: "act-hikoya", search: "act-search" };
   Object.keys(map).forEach((k) => {
     const b = $(map[k]); if (!b) return;
     const on = k === mode;
@@ -437,17 +450,18 @@ function setHomeMode(mode) {
     b.classList.toggle("is-on", on);
   });
   moveHomeInd();
-  $("url").placeholder = mode === "video"
-    ? "Video havolasi — youtube, tiktok…"
-    : (mode === "stories" ? "Instagram hikoya havolasi…" : "Instagram rasm/post havolasi…");
+  $("url").placeholder = mode === "video" ? "Video havolasi — youtube, tiktok…"
+    : mode === "stories" ? "Instagram hikoya havolasi…"
+    : mode === "search" ? "Kalit so'zni yozing (masalan: big buck bunny)…"
+    : "Instagram rasm/post havolasi…";
   const ig = $("ig-row");
-  if (ig) ig.hidden = mode === "video";
-  if (mode !== "video") refreshIgStatus();
+  if (ig) ig.hidden = (mode === "video" || mode === "search");
+  if (mode === "photos" || mode === "stories") refreshIgStatus();
   hideErr($("home-error"));
 }
 let homeIndReady = false;
 function moveHomeInd() {
-  const map = { video: "act-video", photos: "act-rasm", stories: "act-hikoya" };
+  const map = { video: "act-video", photos: "act-rasm", stories: "act-hikoya", search: "act-search" };
   const btn = $(map[state.homeMode] || "act-video");
   slide($("ha-ind"), document.querySelector(".home-actions"), btn, homeIndReady);
   homeIndReady = true;
@@ -456,6 +470,33 @@ addEventListener("resize", () => moveHomeInd(), { passive: true });
 $("act-video").addEventListener("click", () => setHomeMode("video"));
 $("act-rasm").addEventListener("click", () => setHomeMode("photos"));
 $("act-hikoya").addEventListener("click", () => setHomeMode("stories"));
+$("act-search").addEventListener("click", () => setHomeMode("search"));
+
+function fmtSearchDur(s) {
+  if (!s && s !== 0) return "";
+  s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return (h ? h + ":" : "") + String(m).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+}
+function openSearchResults(results) {
+  const list = $("search-list"); list.textContent = "";
+  for (const r of results) {
+    const row = document.createElement("button");
+    row.type = "button"; row.className = "search-item";
+    row.innerHTML = `<span class="si-main"><span class="si-title">${esc(r.title || "(nomsiz)")}</span>`
+      + `<span class="si-sub">${esc(r.site || "")}${r.duration ? " · " + fmtSearchDur(r.duration) : ""}</span></span>`
+      + `<span class="si-go">↓</span>`;
+    row.addEventListener("click", () => {
+      closeSearch();
+      setHomeMode("video");
+      $("url").value = r.url || "";
+      $("link-form").requestSubmit ? $("link-form").requestSubmit() : $("analyze").click();
+    });
+    list.appendChild(row);
+  }
+  $("search-sheet").hidden = false; $("sheet-scrim").hidden = false;
+}
+function closeSearch() { $("search-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+$("search-close").addEventListener("click", closeSearch);
 function goLibraryKind(kind) {
   state.libKind = kind;
   goTab("library");
@@ -2026,6 +2067,29 @@ $("pm-gif").addEventListener("click", () => { closeMenu(); makeGif(); });
 if ($("c-frame")) $("c-frame").addEventListener("click", makeFrame);
 if ($("c-gif")) $("c-gif").addEventListener("click", makeGif);
 
+/* ---------- convert tools (Asboblar) ---------- */
+async function runConvert(op, params, label) {
+  if (!P.name) { toast("✕ Avval faylni oching"); return; }
+  closeMenu();
+  toast("↓ " + label + "…");
+  try {
+    const r = await api.post("/api/convert", { file: P.name, op, params });
+    if (r.ok) openMediaPreview(r.name, label + " tayyor");
+    else toast("✕ " + (r.error || "xato"));
+  } catch (ex) { toast("✕ " + ex.message); }
+}
+function trimParams() {
+  const t = P.el ? (P.el.currentTime || 0) : 0;
+  if (P.ab && P.ab.b != null && P.ab.b > P.ab.a) return { start: P.ab.a, end: P.ab.b };
+  return { start: Math.max(0, Math.floor(t)), end: Math.floor(t) + 5 };
+}
+if ($("pm-mp3")) $("pm-mp3").addEventListener("click", () => runConvert("audio", { format: "mp3" }, "MP3"));
+if ($("pm-webp")) $("pm-webp").addEventListener("click", () => runConvert("webp", {}, "WEBP"));
+if ($("pm-speed")) $("pm-speed").addEventListener("click", () => runConvert("speed", { factor: 1.5 }, "Tezlik 1.5×"));
+if ($("pm-reverse")) $("pm-reverse").addEventListener("click", () => runConvert("reverse", {}, "Teskari"));
+if ($("pm-trim")) $("pm-trim").addEventListener("click", () => runConvert("trim", trimParams(), "Kesish"));
+if ($("pm-scale")) $("pm-scale").addEventListener("click", () => runConvert("scale", { width: 480 }, "Kichraytirish"));
+
 /* ---------- media preview sheet (v3.2) ---------- */
 function openMediaPreview(name, title) {
   state.mediaPreview = name;
@@ -2092,6 +2156,7 @@ $("stage").addEventListener("touchstart", (e) => {
 
 $("sheet-scrim").addEventListener("click", () => {
   if (!$("confirm-sheet").hidden) closeConfirm();
+  else if (!$("search-sheet").hidden) closeSearch();
   else if (!$("media-sheet").hidden) closeMediaPreview();
   else if (!$("rename-sheet").hidden) closeRename();
   else if (!$("vopt-sheet").hidden) closeVOptions();
