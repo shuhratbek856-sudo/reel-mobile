@@ -1035,12 +1035,15 @@ def thumb_bytes(name: str) -> tuple[bytes, str] | None:
     if src is None:
         return None
     ext = src.suffix[1:].lower()
-    if ext in IMAGE_EXTENSIONS:
+    # a GIF is animated and can be many MB; don't serve the whole file as a tiny
+    # poster. Fall through to the first-frame extractor below (like a video) so the
+    # GIF tab shows a light static thumbnail, matching the Video tab.
+    if ext in IMAGE_EXTENSIONS and ext != "gif":
         try:
             return src.read_bytes(), (mimetypes.guess_type(src.name)[0] or "image/jpeg")
         except OSError:
             return None
-    if ext not in MEDIA_EXTENSIONS:
+    if ext not in MEDIA_EXTENSIONS and ext != "gif":
         return None  # audio: no poster
     try:
         mtime = int(src.stat().st_mtime)
@@ -1609,24 +1612,31 @@ class Handler(BaseHTTPRequestHandler):
                     except (TypeError, ValueError):
                         return self._json({"error": "start/dur son bo'lishi kerak"}, 400)
                     out = DOWNLOAD_DIR / f"{src.stem[:60]}_gif{stamp}.gif"
-                    vf = ("fps=12,scale=480:-1:flags=lanczos,split[s0][s1];"
+                    tmp = DOWNLOAD_DIR / f".{src.stem[:60]}_gif{stamp}.part.gif"  # hidden until done
+                    vf = ("fps=15,scale=560:-1:flags=lanczos,split[s0][s1];"
                           "[s0]palettegen[p];[s1][p]paletteuse")
                     rc, err = run_ffmpeg(["-y", "-ss", str(start), "-t", str(dur), "-i", str(src),
-                                          "-vf", vf, "-loop", "0", str(out)], timeout=180)
+                                          "-vf", vf, "-loop", "0", str(tmp)], timeout=180)
                 else:
                     try:
                         at = max(0.0, float(body.get("time", 0) or 0))
                     except (TypeError, ValueError):
                         return self._json({"error": "time son bo'lishi kerak"}, 400)
                     out = DOWNLOAD_DIR / f"{src.stem[:60]}_frame{stamp}.jpg"
+                    tmp = DOWNLOAD_DIR / f".{src.stem[:60]}_frame{stamp}.part.jpg"
                     rc, err = run_ffmpeg(["-y", "-ss", str(at), "-i", str(src),
-                                          "-frames:v", "1", "-q:v", "2", str(out)], timeout=60)
-                if rc != 0 or not out.is_file():
+                                          "-frames:v", "1", "-q:v", "2", str(tmp)], timeout=60)
+                # only publish the file once ffmpeg finished AND wrote real bytes
+                if rc != 0 or not tmp.is_file() or tmp.stat().st_size == 0:
                     try:
-                        out.unlink()
+                        tmp.unlink()
                     except OSError:
                         pass
                     return self._json({"error": err or "ffmpeg xato"}, 500)
+                try:
+                    tmp.replace(out)  # atomic rename -> appears complete at once
+                except OSError as exc:
+                    return self._json({"error": str(exc)[:200]}, 500)
                 return self._json({"ok": True, "name": out.name,
                                    "src": "/media/" + quote(out.name)})
             return self._json({"error": "not found"}, 404)

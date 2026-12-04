@@ -91,12 +91,13 @@ public class ShareOverlayService extends Service {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.parseColor("#1c1e28"));
-        bg.setCornerRadius(dp(22));
-        bg.setStroke(dp(1), Color.parseColor("#33353f"));
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{Color.parseColor("#262833"), Color.parseColor("#171821")});
+        bg.setCornerRadius(dp(26));
+        bg.setStroke(dp(2), Color.parseColor("#3b3d4a"));
         root.setBackground(bg);
-        root.setPadding(dp(18), dp(14), dp(18), dp(16));
+        root.setPadding(dp(20), dp(16), dp(20), dp(18));
 
         // header (drag handle)
         LinearLayout head = new LinearLayout(this);
@@ -104,9 +105,11 @@ public class ShareOverlayService extends Service {
         head.setGravity(Gravity.CENTER_VERTICAL);
         View dot = new View(this);
         GradientDrawable dd = new GradientDrawable();
-        dd.setColor(Color.parseColor("#ececf1")); dd.setShape(GradientDrawable.OVAL);
+        dd.setColor(Color.parseColor("#ececf1"));
+        dd.setShape(GradientDrawable.RECTANGLE);
+        dd.setCornerRadius(dp(5));
         dot.setBackground(dd);
-        head.addView(dot, new LinearLayout.LayoutParams(dp(12), dp(12)));
+        head.addView(dot, new LinearLayout.LayoutParams(dp(16), dp(16)));
         TextView title = new TextView(this);
         title.setText("  Reel — yuklab olish");
         title.setTextColor(Color.parseColor("#f5f5f8"));

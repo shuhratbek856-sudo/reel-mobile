@@ -2116,10 +2116,12 @@ async function makeFrame() {
 }
 async function makeGif() {
   if (!P.name || !P.el) return;
-  toast("↓ GIF yasilmoqda…");
+  closeMenu();
+  toast("◐ GIF yasilmoqda…");
   try {
-    const r = await api.post("/api/gif", { file: P.name, start: Math.max(0, Math.floor((P.el.currentTime || 0) - 2)), dur: 5 });
+    const r = await api.post("/api/gif", { file: P.name, start: 0, dur: 5 });
     if (r.ok) openMediaPreview(r.name, "GIF tayyor");
+    else toast("✕ GIF: " + (r.error || "xato"));
   } catch (ex) { toast("✕ GIF: " + ex.message); }
 }
 $("pm-frame").addEventListener("click", () => { closeMenu(); makeFrame(); });
