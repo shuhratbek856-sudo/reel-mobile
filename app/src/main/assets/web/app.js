@@ -408,17 +408,26 @@ $("link-form").addEventListener("submit", async (e) => {
     state.probeTok += 1;
     const tok = state.probeTok;
     btn.disabled = true;
+    const orig = btn.textContent;
+    const t0 = Date.now();
+    btn.textContent = "Tekshirilmoqda…";
+    // give immediate feedback so a slow network never looks like a freeze
+    const tick = setInterval(() => {
+      const s = Math.floor((Date.now() - t0) / 1000);
+      btn.textContent = s >= 12 ? "Tekshirilmoqda… " + s + "s" : "Tekshirilmoqda…";
+    }, 1000);
     try {
       const probe = await api.post("/api/probe", { url });
-      if (tok !== state.probeTok) return;
+      if (tok !== state.probeTok) { clearInterval(tick); return; }
       state.probe = { ...probe, url };
       renderVideo();
       show("video");
     } catch (ex) {
-      if (tok !== state.probeTok) return;
+      if (tok !== state.probeTok) { clearInterval(tick); return; }
       showErr(err, "✕ " + ex.message);
     } finally {
-      if (tok === state.probeTok) btn.disabled = false;
+      clearInterval(tick);
+      if (tok === state.probeTok) { btn.disabled = false; btn.textContent = orig; }
     }
     return;
   }

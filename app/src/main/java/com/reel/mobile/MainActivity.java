@@ -1116,7 +1116,15 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void setUpdateAuto(final String on) {
-            prefs().edit().putString(KEY_UPDATE_AUTO, "1".equals(on) ? "1" : "0").apply();
+            final boolean enable = "1".equals(on);
+            prefs().edit().putString(KEY_UPDATE_AUTO, enable ? "1" : "0").apply();
+            // Turning auto ON should immediately look for a newer build and show
+            // the download/install window, not wait for the next app resume.
+            if (enable) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { checkForShellUpdate(); }
+                });
+            }
         }
 
         /** {granted, miniOn} for the share mini-window UI. */
