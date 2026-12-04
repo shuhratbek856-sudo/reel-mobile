@@ -372,10 +372,12 @@ def ydl_opts_for(job: "Job") -> dict:
 
     # If the bundled ffmpeg cannot run (seen on some devices: binary present but
     # not executable -> yt-dlp aborts "ffmpeg is not installed" when it must merge
-    # separate video+audio), prefer a SINGLE progressive file so downloads still
-    # succeed without ffmpeg. Only for video, only when no explicit format chosen.
+    # separate video+audio streams), prefer a SINGLE progressive file so downloads
+    # still succeed. The selector must NOT contain a merge (bv*+ba) tier, otherwise
+    # yt-dlp still asks for ffmpeg on split-only content and aborts. Only for video,
+    # only when no explicit format was chosen.
     if not fmt and job.preset not in AUDIO_PRESETS and not ffmpeg_available():
-        extra["format"] = "b[acodec!=none][vcodec!=none]/bv*+ba/b"
+        extra["format"] = "b[acodec!=none][vcodec!=none]/b[ext=mp4]/b"
 
     # Codec preference for the merged output (hardware decode fallback).
     if o.get("prefer_h264") and job.preset not in AUDIO_PRESETS:

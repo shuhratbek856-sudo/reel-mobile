@@ -557,7 +557,10 @@ function renderVideo() {
   $("v-title").textContent = p.title || "(nomsiz)";
   const bits = [p.extractor, p.uploader, p.resolution].filter(Boolean);
   $("v-sub").textContent = bits.join(" · ");
-  $("duration").textContent = fmtDur(p.duration);
+  const dur = Number(p.duration) || 0;
+  const durEl = $("duration");
+  if (dur > 0) { durEl.hidden = false; durEl.textContent = fmtDur(dur); }
+  else { durEl.hidden = true; durEl.textContent = ""; }
   const thumb = $("thumb").querySelector("img");
   thumb.classList.toggle("thumbnail--empty", !p.thumbnail);
   $("thumb").classList.toggle("thumbnail--empty", !p.thumbnail);
