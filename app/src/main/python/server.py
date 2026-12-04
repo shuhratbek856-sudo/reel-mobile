@@ -106,6 +106,19 @@ FF_TIMEOUT = int(os.environ.get("REEL_MOBILE_FFMPEG_TIMEOUT", "300"))
 # and the whole app is killed. Guard by source duration.
 FF_REVERSE_MAX_SECONDS = int(os.environ.get("REEL_MOBILE_REVERSE_MAX", "45"))
 
+# A WebView that navigates away or times out aborts its in-flight request; on
+# Android that surfaces as ConnectionError (errno 103/104/32), on Windows as
+# 10053/10054. These are routine and must NEVER be shown to the user as an
+# error — the client simply vanished.
+_ABORT_ERRNOS = {32, 103, 104, 10053, 10054}
+
+
+def _is_client_abort(exc: BaseException) -> bool:
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+        return True
+    return isinstance(exc, OSError) and getattr(exc, "errno", None) in _ABORT_ERRNOS
+
+
 
 MEDIA_EXTENSIONS = {
     "mp4", "mkv", "webm", "mov", "avi", "wmv", "flv", "m4v", "mpg", "mpeg",
@@ -1688,16 +1701,18 @@ class Handler(BaseHTTPRequestHandler):
     # ---- plumbing ----------------------------------------------------------
     def _json(self, payload, code: int = 200, *, head_only: bool = False) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        if not head_only:
-            try:
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if not head_only:
                 self.wfile.write(body)
-            except (BrokenPipeError, ConnectionResetError):
-                pass
+        except Exception as exc:  # noqa: BLE001
+            if not _is_client_abort(exc):
+                raise
+
 
     def _body(self) -> dict:
         try:
@@ -1733,8 +1748,9 @@ class Handler(BaseHTTPRequestHandler):
     def _guarded(self, fn) -> None:
         try:
             fn()
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-            pass  # client vanished mid-stream — routine for range seeks on mobile
+        except Exception as exc:  # noqa: BLE001
+            if not _is_client_abort(exc):
+                raise  # client vanished mid-stream — routine for range seeks on mobile
 
     # ---- routing -----------------------------------------------------------
     def do_GET(self) -> None:  # noqa: N802
@@ -1951,6 +1967,8 @@ class Handler(BaseHTTPRequestHandler):
                                    "src": "/media/" + quote(out.name)})
             return self._json({"error": "not found"}, 404)
         except Exception as exc:  # noqa: BLE001
+            if _is_client_abort(exc):
+                return  # the WebView dropped this request mid-flight — say nothing
             _log(f"POST {path} error: {exc}")
             return self._json({"error": str(exc)[:300]}, 500)
 

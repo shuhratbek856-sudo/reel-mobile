@@ -10,12 +10,20 @@ const store = {
   remove(k) { try { localStorage.removeItem(k); } catch { /* ignore */ } },
 };
 
+/* A WebView that navigates away or times out aborts the in-flight fetch; the
+   raw text ("software caused connection abort", "net::ERR_…", "aborted") is
+   meaningless to the user, so normalise it to one friendly, retryable message. */
+const _ABORT_RE = /connection abort|aborted|ERR_CONNECTION|ERR_NETWORK|Failed to fetch|NetworkError|ECONN/i;
+const _friendly = (msg) => (_ABORT_RE.test(String(msg || "")) ? "Aloqa uzildi — qayta urinib ko'ring" : (msg || "xato"));
+
 const api = {
   get: async (path) => {
-    const r = await fetch(path);
+    let r;
+    try { r = await fetch(path); }
+    catch (e) { const err = new Error(_friendly(e.message)); err.network = true; throw err; }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const err = new Error(j.error || `HTTP ${r.status}`);
+      const err = new Error(_friendly(j.error || `HTTP ${r.status}`));
       err.status = r.status;
       err.data = j;
       throw err;
@@ -23,14 +31,16 @@ const api = {
     return j;
   },
   post: async (path, body) => {
-    const r = await fetch(path, {
+    let r;
+    try { r = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}),
-    });
+    }); }
+    catch (e) { const err = new Error(_friendly(e.message)); err.network = true; throw err; }
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
-      const err = new Error(j.error || `HTTP ${r.status}`);
+      const err = new Error(_friendly(j.error || `HTTP ${r.status}`));
       err.status = r.status;
       err.data = j;
       throw err;
@@ -213,6 +223,7 @@ function paintJobs() {
   $("jobs-empty").hidden = live;
 }
 function goTab(tab) {
+  if (state.tab === "edit" && tab !== "edit" && window.leaveEdit) leaveEdit();
   setTab(tab);
   if (tab === "jobs") { show(state.viewDoneUnseen ? "done" : "progress"); return; }
   show(tab);
@@ -3066,124 +3077,151 @@ $("rename-form").addEventListener("submit", async (e) => {
   });
 })();
 
-/* ---------- Edit studio (bottom "Edit" tab) ----------
-   Pick a file from the library, then run one of ~30 ffmpeg tools. Every tool
-   runs as a cancellable background job so the phone UI never freezes. */
+/* ---------- Edit studio (CapCut-style, landscape) ----------
+   Pick a library file → it loads into a preview with a scrubbable timeline and
+   draggable trim handles. The bottom strip lists ~30 ffmpeg tools; each runs as
+   a cancellable background job, and the result re-loads into the preview so you
+   can chain edits. Landscape is requested from the native shell on entry. */
 (function editStudio() {
   let TOOLS = null;
-  let picked = null;
-  let curJob = null;
-  let pollTimer = null;
-  let pendingTool = null;
+  let cur = null;          // {name,size} currently loaded
+  let dur = 0;             // seconds
+  let tStart = 0, tEnd = 0; // trim range
+  let curJob = null, pollTimer = null, pendingTool = null;
 
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const mediaUrl = (name) => "/media/" + encodeURIComponent(name);
+  const fmtT = (s) => { s = Math.max(0, Math.round(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+  const vid = () => $("ed-video");
 
   async function ensureTools() {
-    if (TOOLS) return TOOLS;
-    try { const d = await api.get("/api/tools"); TOOLS = d.tools || []; }
-    catch { TOOLS = []; }
-    return TOOLS;
+    if (TOOLS) return;
+    try { const d = await api.get("/api/tools"); TOOLS = d.tools || []; } catch { TOOLS = []; }
+    renderTools();
+  }
+  async function checkFfmpeg() {
+    try {
+      const f = await api.get("/api/ffmpeg");
+      if (!f.available) toast("⚠ ffmpeg topilmadi — montaj ishlamasligi mumkin (Sozlamalar→ffmpeg)");
+    } catch { /* ignore */ }
   }
 
-  function renderGrid() {
+  function renderTools() {
     const g = $("edit-grid"); if (!g) return;
-    if (!TOOLS || !TOOLS.length) { g.innerHTML = '<p class="edit-note">Asboblar yuklanmadi — Internetga chiqing.</p>'; return; }
-    const ready = !!picked;
+    if (!TOOLS || !TOOLS.length) { g.innerHTML = ""; return; }
     let html = "";
     for (const cat of ["Video", "Audio"]) {
       const items = TOOLS.filter((t) => t.cat === cat);
       if (!items.length) continue;
-      html += '<div class="edit-cat">' + cat + '</div><div class="edit-cells">';
+      html += '<div class="ed-group"><span class="ed-group-label">' + cat + '</span><div class="ed-group-row">';
       for (const t of items) {
-        html += '<button class="etool' + (ready ? "" : " is-off") + '" data-tool="' + t.id + '" type="button">' +
-          '<span class="etool-name">' + esc(t.label) + '</span>' +
-          ((t.params && t.params.length) ? '<span class="etool-dot" aria-hidden="true"></span>' : '') +
-          '</button>';
+        html += '<button class="etool' + (cur ? "" : " is-off") + '" data-tool="' + t.id + '" type="button">' +
+          esc(t.label) + ((t.params && t.params.length) ? '<span class="etool-dot" aria-hidden="true"></span>' : '') + '</button>';
       }
-      html += "</div>";
+      html += "</div></div>";
     }
     g.innerHTML = html;
   }
 
-  function setPicked(f) {
-    picked = f;
-    const bar = $("edit-picked");
-    if (f) { bar.hidden = false; bar.textContent = f.name; $("edit-note").hidden = true; }
-    else { bar.hidden = true; $("edit-note").hidden = false; }
-    renderGrid();
+  function setCur(f) {
+    cur = f;
+    $("ed-file").textContent = f ? f.name : "Fayl tanlanmagan";
+    if (f) {
+      const v = vid();
+      v.src = mediaUrl(f.name);
+      v.load();
+      $("ed-empty").hidden = true;
+      v.onloadedmetadata = () => {
+        dur = v.duration || 0; tStart = 0; tEnd = dur;
+        paintTimeline(); $("ed-time").textContent = "0:00 / " + fmtT(dur);
+      };
+    } else {
+      vid().removeAttribute("src"); $("ed-empty").hidden = false; dur = 0;
+    }
+    renderTools();
   }
 
-  async function openPicker() {
-    const list = $("efile-list");
-    list.innerHTML = '<div class="efile-empty">Yuklanmoqda…</div>';
-    $("efile-sheet").hidden = false; $("sheet-scrim").hidden = false;
-    let files = [];
-    try {
-      const [v, a] = await Promise.all([api.get("/api/library?kind=video"), api.get("/api/library?kind=audio")]);
-      files = [].concat(v.files || [], a.files || []);
-    } catch { list.innerHTML = '<div class="efile-empty">Kutubxonani ochib bo‘lmadi.</div>'; return; }
-    if (!files.length) { list.innerHTML = '<div class="efile-empty">Kutubxona bo‘sh — avval biror video/audio yuklab oling.</div>'; return; }
-    list.innerHTML = files.map((f) =>
-      '<button class="efile-row" data-name="' + esc(f.name) + '" data-size="' + (f.size || 0) + '" type="button">' +
-      '<span class="efile-nm">' + esc(f.title || f.name) + '</span>' +
-      '<span class="efile-meta">' + fmtBytes(f.size || 0) + ' · ' + esc((String(f.name).split(".").pop() || "").toUpperCase()) + '</span>' +
-      '</button>').join("");
+  // ---- timeline ----
+  function paintTimeline() {
+    if (!dur) return;
+    const rs = (tStart / dur) * 100, re = (tEnd / dur) * 100;
+    $("ed-range").style.left = rs + "%"; $("ed-range").style.width = (re - rs) + "%";
+    $("ed-h-start").style.left = rs + "%"; $("ed-h-end").style.left = re + "%";
   }
-  function closePicker() { $("efile-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+  function seekHead() {
+    const v = vid(); if (!dur) return;
+    $("ed-head").style.left = ((v.currentTime / dur) * 100) + "%";
+    $("ed-time").textContent = fmtT(v.currentTime) + " / " + fmtT(dur);
+  }
+  function fracFromX(clientX) {
+    const r = $("ed-track").getBoundingClientRect();
+    return Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+  }
+  function dragHandle(which) {
+    return (e) => {
+      e.preventDefault();
+      const move = (ev) => {
+        const t = fracFromX((ev.touches ? ev.touches[0] : ev).clientX) * dur;
+        if (which === "start") tStart = Math.min(t, tEnd - 0.3);
+        else tEnd = Math.max(t, tStart + 0.3);
+        paintTimeline();
+      };
+      const up = () => { document.removeEventListener("pointermove", move); document.removeEventListener("pointerup", up); };
+      document.addEventListener("pointermove", move); document.addEventListener("pointerup", up);
+    };
+  }
+  $("ed-h-start").addEventListener("pointerdown", dragHandle("start"));
+  $("ed-h-end").addEventListener("pointerdown", dragHandle("end"));
+  $("ed-track").addEventListener("pointerdown", (e) => {
+    if (e.target.classList.contains("ed-handle")) return;
+    const v = vid(); if (dur) { v.currentTime = fracFromX(e.clientX) * dur; seekHead(); }
+  });
+  vid().addEventListener("timeupdate", seekHead);
 
-  function setPct(p) { const v = p || 0; $("etool-bar-fill").style.width = v + "%"; $("etool-pct").textContent = Math.round(v) + "%"; }
-  function startJob(jobId, toolId) {
-    curJob = jobId;
-    const t = (TOOLS || []).find((x) => x.id === toolId);
-    $("etool-run-label").textContent = (t ? t.label : "Asbob") + " bajarilmoqda…";
-    $("etool-run").hidden = false; setPct(0); poll();
-  }
-  function poll() {
-    if (!curJob) return;
-    api.get("/api/progress?job=" + curJob).then((r) => {
-      if (r.status === "done") return finish("✓ Tayyor: " + (r.file || ""), r.file);
-      if (r.status === "error") return finish("✕ " + (r.error || "xato"), null);
-      if (r.status === "cancelled") return finish("○ Bekor qilindi", null);
-      setPct(r.percent);
-      pollTimer = setTimeout(poll, 700);
-    }).catch(() => finish("✕ Aloqa uzildi", null));
-  }
-  function finish(msg, file) {
-    clearTimeout(pollTimer); curJob = null;
-    $("etool-run").hidden = true;
-    toast(msg);
-    if (file) { state.libCache = {}; openMediaPreview(file, "Edit natijasi"); }
-  }
+  // ---- run a tool ----
+  function showProc(label) { $("ed-proc-label").textContent = label; $("ed-proc").hidden = false; }
+  function hideProc() { $("ed-proc").hidden = true; }
 
   function runTool(toolId, params) {
-    if (!picked) { toast("✕ Avval fayl tanlang"); return; }
-    api.post("/api/tool", { file: picked.name, tool: toolId, params: params || {} }).then((r) => {
-      if (r.error) { toast("✕ " + r.error); return; }
-      startJob(r.jobId, toolId);
-    }).catch((e) => toast("✕ " + e.message));
+    if (!cur) { toast("✕ Avval fayl tanlang"); return; }
+    showProc(((TOOLS.find((t) => t.id === toolId) || {}).label || "Asbob") + " bajarilmoqda…");
+    api.post("/api/tool", { file: cur.name, tool: toolId, params: params || {} }).then((r) => {
+      if (r.error) { hideProc(); toast("✕ " + r.error); return; }
+      curJob = r.jobId; poll(0);
+    }).catch((e) => { hideProc(); toast("✕ " + e.message); });
+  }
+  function poll(fails) {
+    if (!curJob) return;
+    api.get("/api/progress?job=" + curJob).then((r) => {
+      if (r.status === "done") return done(r.file);
+      if (r.status === "error") { hideProc(); curJob = null; return toast("✕ " + (r.error || "xato")); }
+      if (r.status === "cancelled") { hideProc(); curJob = null; return toast("○ Bekor qilindi"); }
+      pollTimer = setTimeout(() => poll(0), 650);
+    }).catch(() => {
+      if ((fails || 0) < 4) pollTimer = setTimeout(() => poll((fails || 0) + 1), 900);
+      else { hideProc(); curJob = null; toast("✕ Aloqa uzildi"); }
+    });
+  }
+  function done(file) {
+    clearTimeout(pollTimer); curJob = null; hideProc();
+    if (file) { setCur({ name: file, size: 0 }); toast("✓ Tayyor: " + file); state.libCache = {}; }
   }
 
+  // ---- param sheet ----
   function openParam(tool) {
     pendingTool = tool;
     $("eparam-title").textContent = tool.label;
     const body = $("eparam-body");
     body.innerHTML = (tool.params || []).map((p) => {
-      if (p.type === "choice") {
-        return '<div class="ep-field"><span>' + esc(p.label) + '</span><div class="chip-row" data-key="' + p.key + '">' +
-          p.opts.map((o) => '<button class="chip' + (String(o) === String(p.def) ? " is-on" : "") + '" type="button" data-v="' + esc(o) + '">' + esc(o) + '</button>').join("") + '</div></div>';
-      }
-      if (p.type === "text") {
-        return '<div class="ep-field"><span>' + esc(p.label) + '</span><input class="edit-text" data-key="' + p.key + '" type="text" maxlength="40" placeholder="yozuv"></div>';
-      }
+      if (p.type === "choice") return '<div class="ep-field"><span>' + esc(p.label) + '</span><div class="chip-row" data-key="' + p.key + '">' +
+        p.opts.map((o) => '<button class="chip' + (String(o) === String(p.def) ? " is-on" : "") + '" type="button" data-v="' + esc(o) + '">' + esc(o) + '</button>').join("") + "</div></div>";
+      if (p.type === "text") return '<div class="ep-field"><span>' + esc(p.label) + '</span><input class="edit-text" data-key="' + p.key + '" type="text" maxlength="40" placeholder="yozuv"></div>';
       return '<div class="ep-field"><span>' + esc(p.label) + '</span><input class="edit-text" data-key="' + p.key + '" type="number" min="0" step="0.1" inputmode="decimal" placeholder="0"></div>';
     }).join("");
-    body.querySelectorAll(".chip-row").forEach((row) => {
-      row.addEventListener("click", (e) => {
-        const c = e.target.closest(".chip"); if (!c) return;
-        row.dataset.value = c.dataset.v;
-        row.querySelectorAll(".chip").forEach((x) => x.classList.toggle("is-on", x === c));
-      });
-    });
+    body.querySelectorAll(".chip-row").forEach((row) => row.addEventListener("click", (e) => {
+      const c = e.target.closest(".chip"); if (!c) return;
+      row.dataset.value = c.dataset.v; row.querySelectorAll(".chip").forEach((x) => x.classList.toggle("is-on", x === c));
+    }));
     $("eparam-sheet").hidden = false; $("sheet-scrim").hidden = false;
   }
   function collectParams() {
@@ -3193,30 +3231,53 @@ $("rename-form").addEventListener("submit", async (e) => {
     return out;
   }
 
+  // ---- file picker ----
+  async function openPicker() {
+    const list = $("efile-list"); list.innerHTML = '<div class="efile-empty">Yuklanmoqda…</div>';
+    $("efile-sheet").hidden = false; $("sheet-scrim").hidden = false;
+    let files = [];
+    try {
+      const [v, a] = await Promise.all([api.get("/api/library?kind=video"), api.get("/api/library?kind=audio")]);
+      files = [].concat(v.files || [], a.files || []);
+    } catch { list.innerHTML = '<div class="efile-empty">Kutubxonani ochib bo‘lmadi.</div>'; return; }
+    if (!files.length) { list.innerHTML = '<div class="efile-empty">Kutubxona bo‘sh — avval biror video/audio yuklab oling.</div>'; return; }
+    list.innerHTML = files.map((f) => '<button class="efile-row" data-name="' + esc(f.name) + '" type="button">' +
+      '<span class="efile-nm">' + esc(f.title || f.name) + '</span>' +
+      '<span class="efile-meta">' + fmtBytes(f.size || 0) + ' · ' + esc((String(f.name).split(".").pop() || "").toUpperCase()) + '</span></button>').join("");
+  }
+
+  // ---- wiring ----
   $("edit-grid").addEventListener("click", (e) => {
     const b = e.target.closest(".etool"); if (!b || b.classList.contains("is-off")) return;
     buzz(8);
-    const tool = (TOOLS || []).find((t) => t.id === b.dataset.tool); if (!tool) return;
-    if (tool.params && tool.params.length) openParam(tool); else runTool(tool.id, {});
+    const tool = TOOLS.find((t) => t.id === b.dataset.tool); if (!tool) return;
+    if (tool.id === "trim") return runTool("trim", { start: tStart, end: tEnd });
+    if (tool.id === "frame") return runTool("frame", { start: vid().currentTime || 0 });
+    if (tool.params && tool.params.length) return openParam(tool);
+    runTool(tool.id, {});
   });
   $("eparam-go").addEventListener("click", () => {
-    if (!pendingTool) return;
-    const p = collectParams();
-    $("eparam-sheet").hidden = true; $("sheet-scrim").hidden = true;
-    runTool(pendingTool.id, p);
+    if (!pendingTool) return; const p = collectParams();
+    $("eparam-sheet").hidden = true; $("sheet-scrim").hidden = true; runTool(pendingTool.id, p);
   });
   $("eparam-close").addEventListener("click", () => { $("eparam-sheet").hidden = true; $("sheet-scrim").hidden = true; });
-  $("edit-pick-btn").addEventListener("click", openPicker);
-  $("efile-close").addEventListener("click", closePicker);
+  $("ed-pick-btn").addEventListener("click", openPicker);
+  $("efile-close").addEventListener("click", () => { $("efile-sheet").hidden = true; $("sheet-scrim").hidden = true; });
   $("efile-list").addEventListener("click", (e) => {
     const b = e.target.closest(".efile-row"); if (!b) return;
-    setPicked({ name: b.dataset.name, size: parseInt(b.dataset.size || "0", 10) });
-    closePicker();
+    setCur({ name: b.dataset.name, size: 0 });
+    $("efile-sheet").hidden = true; $("sheet-scrim").hidden = true;
   });
-  $("etool-cancel").addEventListener("click", () => { if (curJob) api.post("/api/cancel", { jobId: curJob }).catch(() => {}); });
+  $("ed-cancel").addEventListener("click", () => { if (curJob) api.post("/api/cancel", { jobId: curJob }).catch(() => {}); });
+  $("ed-back").addEventListener("click", () => goTab("library"));
+
+  function landscape(on) { try { if (window.ReelBridge && ReelBridge.setLandscape) ReelBridge.setLandscape(on); } catch { /* browser */ } }
 
   window.enterEdit = async function () {
+    landscape(true);
     await ensureTools();
-    renderGrid();
+    checkFfmpeg();
+    renderTools();
   };
+  window.leaveEdit = function () { landscape(false); };
 })();

@@ -1336,6 +1336,21 @@ public class MainActivity extends Activity {
             });
         }
 
+        /* CapCut-style: the editor runs in landscape; everything else stays
+           portrait. Called from JS when entering/leaving the Edit tab. */
+        @JavascriptInterface
+        public void setLandscape(final boolean on) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        setRequestedOrientation(on
+                            ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                            : android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+                    } catch (Exception ignored) { }
+                }
+            });
+        }
+
         @JavascriptInterface
         public void videoState(String json) {
             try {

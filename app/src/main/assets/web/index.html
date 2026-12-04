@@ -185,26 +185,42 @@
           </div>
         </section>
 
-        <!-- EDIT STUDIO -->
-        <section class="view stack" id="view-edit" aria-label="Edit">
-          <div class="list-head"><h2>Edit</h2></div>
-          <div class="edit-pick">
-            <button class="btn btn--secondary edit-pick-btn" id="edit-pick-btn" type="button">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg>
-              Fayl tanlash
+        <!-- EDIT STUDIO (CapCut-style, landscape) -->
+        <section class="view ed-screen" id="view-edit" aria-label="Edit">
+          <header class="ed-bar">
+            <button class="icon-btn" id="ed-back" type="button" aria-label="Chiqish">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18 9 12l6-6"/></svg>
             </button>
-            <span class="edit-picked" id="edit-picked" hidden></span>
-          </div>
-          <p class="edit-note" id="edit-note">Avval kutubxonadan video yoki audio tanlang — keyin kerakli asbobni bosing.</p>
-          <div class="edit-grid" id="edit-grid"></div>
-          <div class="etool-run" id="etool-run" hidden>
-            <div class="etool-run-top">
-              <span id="etool-run-label">Asbob…</span>
-              <button class="icon-btn icon-btn--sm" id="etool-cancel" type="button" aria-label="Bekor qilish">✕</button>
+            <div class="ed-title-wrap">
+              <h2>Edit</h2>
+              <span class="ed-file" id="ed-file">Fayl tanlanmagan</span>
             </div>
-            <div class="etool-bar"><i id="etool-bar-fill"></i></div>
-            <span class="etool-pct" id="etool-pct">0%</span>
+            <button class="btn btn--sm btn--secondary" id="ed-pick-btn" type="button">Fayl tanlash</button>
+          </header>
+          <div class="ed-main">
+            <div class="ed-stage" id="ed-stage">
+              <video id="ed-video" playsinline preload="metadata"></video>
+              <div class="ed-empty" id="ed-empty">
+                <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m23 7-7 5 7 5V7Z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+                <p>Yuqoridan fayl tanlang — video shu yerda ko'rinadi</p>
+              </div>
+              <div class="ed-proc" id="ed-proc" hidden>
+                <span class="ed-spin" aria-hidden="true"></span>
+                <span id="ed-proc-label">Bajarilmoqda…</span>
+                <button class="btn btn--sm btn--ghost" id="ed-cancel" type="button">Bekor qilish</button>
+              </div>
+              <div class="ed-time" id="ed-time">0:00 / 0:00</div>
+            </div>
+            <div class="ed-timeline" id="ed-timeline">
+              <div class="ed-track" id="ed-track">
+                <div class="ed-range" id="ed-range"></div>
+                <div class="ed-handle" id="ed-h-start" role="slider" aria-label="Boshi" tabindex="0"></div>
+                <div class="ed-handle" id="ed-h-end" role="slider" aria-label="Oxiri" tabindex="0"></div>
+                <div class="ed-head" id="ed-head"></div>
+              </div>
+            </div>
           </div>
+          <div class="ed-tools" id="edit-grid"></div>
         </section>
 
         <!-- SETTINGS -->
