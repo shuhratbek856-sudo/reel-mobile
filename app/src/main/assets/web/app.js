@@ -2484,6 +2484,11 @@ async function loadEngineInfo() {
       $("ffmpeg-status").textContent = f.available ? "OK" : "yo'q";
       $("ffmpeg-status").style.color = f.available ? "var(--success)" : "var(--danger)";
     }
+    if (!f.available && $("engine-detail")) {
+      const why = f.exception || f.stderr || ("returncode " + f.returncode);
+      $("engine-detail").textContent = "ffmpeg ishlamayapti: " + String(why).slice(0, 160)
+        + "  [yo'l: " + (f.path || "?") + "]";
+    }
   } catch { /* ignore */ }
 }
 if ($("engine-update")) $("engine-update").addEventListener("click", async () => {

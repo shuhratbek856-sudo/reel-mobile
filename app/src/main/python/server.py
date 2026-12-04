@@ -173,6 +173,7 @@ def run_ffmpeg(args: list[str], timeout: int = 120) -> tuple[int, str]:
 
 
 _FF_OK: bool | None = None
+_FF_INFO: dict = {}
 
 
 def ffmpeg_available() -> bool:
@@ -180,15 +181,21 @@ def ffmpeg_available() -> bool:
     video+audio streams; if it cannot run we prefer a single progressive format so
     downloads still succeed (this fixes the 'ffmpeg is not installed' abort on
     devices where the ffmpeg binary is present but not executable)."""
-    global _FF_OK
+    global _FF_OK, _FF_INFO
     if _FF_OK is not None:
         return _FF_OK
+    info: dict = {"path": ffmpeg_bin()}
     try:
-        cp = subprocess.run([ffmpeg_bin(), "-hide_banner", "-version"],
+        cp = subprocess.run([info["path"], "-hide_banner", "-version"],
                             capture_output=True, text=True, timeout=15)
         _FF_OK = cp.returncode == 0
-    except (subprocess.TimeoutExpired, OSError):
+        info["returncode"] = cp.returncode
+        info["stderr"] = (cp.stderr or "")[:300]
+        info["stdout_head"] = (cp.stdout or "")[:80]
+    except Exception as exc:  # noqa: BLE001
         _FF_OK = False
+        info["exception"] = str(exc)[:200]
+    _FF_INFO = info
     return _FF_OK
 
 
@@ -1648,8 +1655,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/engine":
             return self._json(engine_status())
         if path == "/api/ffmpeg":
-            ok = ffmpeg_available()
-            return self._json({"available": ok, "location": ffmpeg_opts().get("ffmpeg_location", "")})
+            ffmpeg_available()  # populate _FF_INFO
+            return self._json({"available": _FF_OK,
+                               "location": ffmpeg_opts().get("ffmpeg_location", ""),
+                               "path": _FF_INFO.get("path", ""),
+                               "returncode": _FF_INFO.get("returncode"),
+                               "stderr": _FF_INFO.get("stderr", ""),
+                               "exception": _FF_INFO.get("exception", ""),
+                               "ldpath": os.environ.get("LD_LIBRARY_PATH", "")})
         if path == "/api/upload/config":
             cfg = upload_config()
             # never echo secrets back in full
