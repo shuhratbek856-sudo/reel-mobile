@@ -2594,6 +2594,18 @@ if ($("pm-sub")) $("pm-sub").addEventListener("click", async () => {
 /* ---------- upload (telegram/webdav) ---------- */
 function openUpload() { closeMenu(); if (!P.name) { toast("✕ Avval faylni oching"); return; } $("up-file").textContent = P.name; $("up-sheet").hidden = false; $("sheet-scrim").hidden = false; }
 function closeUpload() { $("up-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+/* ---------- whisper AI subtitle (PC server) ---------- */
+if ($("pm-whisper")) $("pm-whisper").addEventListener("click", async () => {
+  closeMenu();
+  if (!P.name) { toast("✕ Avval faylni oching"); return; }
+  const b = $("pm-whisper"); toast("✦ Whisper transkripsiya qilmoqda… (bir daqiqa)");
+  try {
+    const r = await api.post("/api/whisper", { file: P.name, model: "base" });
+    if (r.ok) toast(`✓ AI subtitr: ${r.name} (${r.language || "?"})`);
+    else toast("✕ " + (r.error || "topilmadi"));
+  } catch (ex) { toast("✕ " + ex.message); }
+});
+
 if ($("pm-upload")) $("pm-upload").addEventListener("click", openUpload);
 if ($("up-close")) $("up-close").addEventListener("click", closeUpload);
 async function doUpload(dest) {

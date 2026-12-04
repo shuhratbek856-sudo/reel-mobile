@@ -858,6 +858,61 @@ def upload_file(file: str, dest: str) -> dict:
     return {"error": "Noma'lum manzil"}
 
 
+_WHISPER_MODEL = None
+_WHISPER_NAME = ""
+
+
+def whisper_transcribe(file: str, lang: str = "", model_size: str = "base") -> dict:
+    """Transcribe a saved audio/video to .srt with faster-whisper. Runs where the
+    model can (the PC server); on the phone APK faster-whisper is absent and we
+    say so honestly. Audio is decoded with ffmpeg to 16k mono to avoid PyAV issues."""
+    src = resolve_media(file)
+    if src is None:
+        return {"error": "Fayl topilmadi"}
+    try:
+        import numpy as np
+        from faster_whisper import WhisperModel
+    except Exception:  # noqa: BLE001
+        return {"ok": False, "error":
+                "Whisper telefonning o'zida ishlamaydi (NDK/model yo'q) — "
+                "kompyuterdagi serverga ulang va qayta urinib ko'ring"}
+    global _WHISPER_MODEL, _WHISPER_NAME
+    if _WHISPER_MODEL is None or _WHISPER_NAME != model_size:
+        try:
+            _WHISPER_MODEL = WhisperModel(model_size, device="cpu", compute_type="int8")
+            _WHISPER_NAME = model_size
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "error": "model: " + str(exc)[:160]}
+    wav = DATA / ("whisper_%d.wav" % (int(time.time() * 1000) % 1000000))
+    rc, err = run_ffmpeg(["-y", "-i", str(src), "-ac", "1", "-ar", "16000", str(wav)], timeout=180)
+    if rc != 0 or not wav.is_file():
+        return {"ok": False, "error": "audio decode: " + (err or "xato")[:160]}
+    try:
+        import wave
+        w = wave.open(str(wav), "rb")
+        pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+        w.close()
+        segs, info = _WHISPER_MODEL.transcribe(pcm, language=(lang or None), beam_size=1)
+    except Exception as exc:  # noqa: BLE001
+        wav.unlink(missing_ok=True)
+        return {"ok": False, "error": str(exc)[:200]}
+    wav.unlink(missing_ok=True)
+
+    def ts(sec):
+        h = int(sec // 3600); m = int((sec % 3600) // 60); s = sec % 60
+        return f"{h:02}:{m:02}:{s:06.3f}".replace(".", ",")
+    stamp = int(time.time() * 1000) % 100000000
+    out = DOWNLOAD_DIR / f"{src.stem[:50]}_whisper{stamp}.srt"
+    lines = []
+    idx = 1
+    for seg in segs:
+        lines.append(f"{idx}\n{ts(seg.start)} --> {ts(seg.end)}\n{seg.text.strip()}\n")
+        idx += 1
+    out.write_text("\n".join(lines), encoding="utf-8")
+    return {"ok": True, "name": out.name, "src": "/media/" + quote(out.name),
+            "language": getattr(info, "language", "")}
+
+
 def formats_for(url: str) -> dict:
     """List every downloadable format for a URL (advanced quality control)."""
     import yt_dlp  # local: honours engine hot-update
@@ -1436,6 +1491,12 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": "Yaroqli havola kerak"}, 400)
                 return self._json(subtitle_for(url, str(body.get("lang", "en")),
                                                 str(body.get("translate_to", "") or "")))
+            if path == "/api/whisper":
+                file = str(body.get("file", "")).strip()
+                if not file:
+                    return self._json({"error": "file kerak"}, 400)
+                return self._json(whisper_transcribe(file, str(body.get("lang", "") or ""),
+                                                     str(body.get("model", "base"))))
             if path == "/api/convert":
                 file = str(body.get("file", "")).strip()
                 op = str(body.get("op", "")).strip().lower()
