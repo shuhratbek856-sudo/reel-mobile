@@ -546,6 +546,8 @@ function renderVideo() {
   $("thumb").classList.toggle("thumbnail--empty", !p.thumbnail);
   if (p.thumbnail) { thumb.src = p.thumbnail; thumb.alt = p.title || ""; }
   else { thumb.removeAttribute("src"); thumb.alt = ""; }
+  const plRow = $("opt-playlist-row");
+  if (plRow) { plRow.hidden = !p.isPlaylist; if (!p.isPlaylist) $("opt-playlist").checked = false; }
 
   /* Two independent rows: video quality (one always selected, default 720p) and
      audio (optional, none selected — tap again to deselect). Selecting audio
@@ -638,6 +640,7 @@ function buildOpts() {
   if ($("opt-sponsor") && $("opt-sponsor").checked) o.sponsorblock = ["sponsor", "intro", "outro"];
   if ($("opt-h264") && $("opt-h264").checked) o.prefer_h264 = true;
   if ($("opt-loud") && $("opt-loud").checked) o.loudnorm = true;
+  if ($("opt-playlist") && $("opt-playlist").checked) o.playlist = true;
   const br = document.querySelector("#brate-chips .brate.is-on");
   if (br && ["mp3", "m4a"].includes(state.preset)) o.audio_bitrate = br.dataset.br;
   return o;
@@ -1435,8 +1438,8 @@ function paintFiles(list, files) {
         (selectMode ? `<span class="file-check" aria-hidden="true">${sel.has(f.name) ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>' : ""}</span>` : "") +
         `<button class="file-main" type="button"><span class="file-ic">${fAud
           ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>'
-          : fImg ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.8"/><path d="M21 16l-5-5-9 9"/></svg>'
-          : '<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg>'}</span>` +
+          : `<img class="file-thumb" loading="lazy" alt="" onerror="this.style.display='none'" src="/api/thumb?file=${encodeURIComponent(f.name)}">` +
+            (fImg ? "" : `<span class="file-ic-play" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg></span>`)}</span>` +
         `<span class="file-meta"><span class="file-name">${esc(f.name)}</span>` +
         `<span class="file-sub">${esc((f.extension || "").toUpperCase())} \u00b7 ${fmtBytes(f.size)}${f.dup ? '<span class="dup-tag">takror</span>' : ""}</span></span></button>` +
         `<button class="file-save" type="button" aria-label="${isLocal() ? "Telefonga saqlash" : "Telefonga saqlash"}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></button>` +
@@ -2418,12 +2421,43 @@ if ($("sw-mini")) {
 if ($("mini-perm")) $("mini-perm").addEventListener("click", () => {
   try { if (window.ReelBridge && ReelBridge.requestOverlay) ReelBridge.requestOverlay(); } catch { /* no bridge */ }
 });
+
+/* ---------- engine (yt-dlp) + ffmpeg status ---------- */
+async function loadEngineInfo() {
+  try {
+    const e = await api.get("/api/engine");
+    if ($("engine-ver")) $("engine-ver").textContent = e.current || "—";
+    if ($("engine-detail")) {
+      $("engine-detail").textContent = e.updateAvailable
+        ? `Yangi dvigatel mavjud: ${e.latest}. Tuzatish uchun yangilang.`
+        : "Dvigatel eng yangi holatda.";
+    }
+  } catch { if ($("engine-ver")) $("engine-ver").textContent = "—"; }
+  try {
+    const f = await api.get("/api/ffmpeg");
+    if ($("ffmpeg-status")) {
+      $("ffmpeg-status").textContent = f.available ? "OK" : "yo'q";
+      $("ffmpeg-status").style.color = f.available ? "var(--success)" : "var(--danger)";
+    }
+  } catch { /* ignore */ }
+}
+if ($("engine-update")) $("engine-update").addEventListener("click", async () => {
+  const b = $("engine-update"); b.disabled = true;
+  toast("↓ Dvigatel yangilanmoqda…");
+  try {
+    const r = await api.post("/api/engine/update", {});
+    if (r.ok) { toast(`✓ Dvigatel: ${r.from} → ${r.to}`); loadEngineInfo(); }
+    else toast("✕ " + (r.error || "yangilanmadi"));
+  } catch (ex) { toast("✕ " + ex.message); }
+  finally { b.disabled = false; }
+});
 if ($("repo-save")) $("repo-save").addEventListener("click", () => {
   if (!(window.ReelBridge && ReelBridge.setRepo)) return;
   try { ReelBridge.setRepo(($("repo-input").value || "").trim()); } catch { /* bridge busy */ }
 });
 async function renderSettings() {
   refreshMiniStatus();
+  loadEngineInfo();
   /* in the native APK the server address is a device setting, so it must be
      changeable even when that server is currently unreachable. In local mode
      there is no address to change — the server IS this phone — so the field

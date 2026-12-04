@@ -720,6 +720,54 @@ def convert_media(file: str, op: str, p: dict) -> dict:
     return {"ok": True, "name": out.name, "src": "/media/" + quote(out.name)}
 
 
+THUMB_DIR = DATA / "thumbs"
+
+
+def thumb_bytes(name: str) -> tuple[bytes, str] | None:
+    """A small poster image for a library file (video -> first frame via ffmpeg,
+    image -> itself), cached on disk. Returns (bytes, content_type) or None."""
+    src = resolve_media(name)
+    if src is None:
+        return None
+    ext = src.suffix[1:].lower()
+    if ext in IMAGE_EXTENSIONS:
+        try:
+            return src.read_bytes(), (mimetypes.guess_type(src.name)[0] or "image/jpeg")
+        except OSError:
+            return None
+    if ext not in MEDIA_EXTENSIONS:
+        return None  # audio: no poster
+    try:
+        mtime = int(src.stat().st_mtime)
+        size = src.stat().st_size
+    except OSError:
+        return None
+    THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    key = hashlib.md5(f"{src.name}|{mtime}|{size}".encode()).hexdigest()
+    cache = THUMB_DIR / (key + ".jpg")
+    if cache.is_file() and cache.stat().st_size > 0:
+        try:
+            return cache.read_bytes(), "image/jpeg"
+        except OSError:
+            pass
+    if not ffmpeg_available():
+        return None  # cannot extract a frame without ffmpeg
+    tmp = THUMB_DIR / (key + ".part.jpg")
+    rc, _err = run_ffmpeg(["-y", "-ss", "1", "-i", str(src), "-frames:v", "1",
+                           "-vf", "scale=240:-2", "-q:v", "4", str(tmp)], timeout=30)
+    if rc != 0 or not tmp.is_file() or tmp.stat().st_size < 64:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return None
+    try:
+        tmp.replace(cache)
+        return cache.read_bytes(), "image/jpeg"
+    except OSError:
+        return None
+
+
 # yt-dlp names its per-format fragments "<title> [id].f398.mp4" and the merge
 # scratch file "<title> [id].temp.mp4". Both end in a real media extension, so a
 # suffix test alone lets them into the library as unplayable "duplicates" of a
@@ -1262,6 +1310,21 @@ class Handler(BaseHTTPRequestHandler):
                     "stories": IMAGE_EXTENSIONS | MEDIA_EXTENSIONS,
                     "gif": {"gif"}}.get(kind, MEDIA_EXTENSIONS)
             return self._json({"files": list_files(exts, kind), "dir": str(DOWNLOAD_DIR)})
+        if path == "/api/thumb":
+            name = parse_qs(urlsplit(self.path).query).get("file", [""])[0]
+            res = thumb_bytes(name)
+            if not res:
+                self.send_response(404)
+                self.end_headers()
+                return
+            body, ctype = res
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "public, max-age=3600")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         return self._json({"error": "not found"}, 404)
 
     def _get_media(self, path: str, *, head_only: bool = False) -> None:

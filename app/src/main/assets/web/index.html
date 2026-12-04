@@ -203,6 +203,15 @@
               </label>
               <small>Yoniq bo'lsa ilova ochilganda o'zi yuklaydi. O'chiq bo'lsa faqat "Tekshirish" tugmasi orqali.</small>
             </div>
+            <div class="field">
+              <div class="field-row">
+                <span class="t">Dvigatel (saytlar)</span>
+                <span class="ver-badge" id="engine-ver">—</span>
+              </div>
+              <small id="engine-detail">Buzilgan saytlarni tuzatish uchun dvigatelni yangilang.</small>
+              <div class="field-row"><span class="t">ffmpeg</span><span class="ver-badge" id="ffmpeg-status">—</span></div>
+              <button class="btn btn--secondary btn--mini" id="engine-update" type="button">Dvigatelni yangilash</button>
+            </div>
             <div class="field" id="mini-field">
               <div class="field-row field-toggle">
                 <span class="t">Share mini-oyncasi</span>
@@ -326,6 +335,7 @@
           <label class="vopt-row"><span>SponsorBlock</span><small>reklama bo'lagini kesish</small><input type="checkbox" id="opt-sponsor"></label>
           <label class="vopt-row"><span>H.264</span><small>eski telefonlar uchun</small><input type="checkbox" id="opt-h264"></label>
           <label class="vopt-row"><span>Balans ovoz</span><small>ovoz balandligini tekislaydi</small><input type="checkbox" id="opt-loud"></label>
+          <label class="vopt-row" id="opt-playlist-row" hidden><span>Butun playlist</span><small>barcha bo'laklarni ketma-ket yuklash</small><input type="checkbox" id="opt-playlist"></label>
           <div class="vopt-row vopt-select" id="opt-brate-row" hidden>
             <span>Audio sifati</span>
             <div class="brate-chips" id="brate-chips">
