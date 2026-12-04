@@ -47,6 +47,24 @@ APK_DIR = DATA / "apk"   # build.ps1 puts the signed shell + app.json here
 # Set by the Android layer. The UI reads it from /api/init and switches its
 # wording/affordances (no server address to edit, files already on the phone).
 LOCAL_MODE = os.environ.get("REEL_LOCAL", "").strip().lower() in {"1", "true", "yes"}
+LOG_FILE = DATA / "reel.log"
+_LOG_LOCK = threading.Lock()
+
+
+def _log(msg: str) -> None:
+    """Append a timestamped line to the on-device log (crash/issue journal)."""
+    try:
+        line = time.strftime("%Y-%m-%d %H:%M:%S ") + str(msg)[:400] + "\n"
+        with _LOG_LOCK:
+            LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with open(LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(line)
+        # keep it small
+        if LOG_FILE.stat().st_size > 200_000:
+            data = LOG_FILE.read_bytes()[-120_000:]
+            LOG_FILE.write_bytes(data)
+    except OSError:
+        pass
 # On-device the APK dir is simply never populated; app_manifest() already
 # returns {"available": False, "reason": "no-manifest"} when app.json is absent.
 
@@ -449,6 +467,8 @@ def _run_download(job: Job) -> None:
     except Exception as exc:  # noqa: BLE001
         job.status = "cancelled" if job.cancel_event.is_set() else "error"
         job.error = "Bekor qilindi" if job.cancel_event.is_set() else str(exc)[:300]
+        if not job.cancel_event.is_set():
+            _log(f"job {job.id} error url={job.url!r} preset={job.preset}: {exc}")
     finally:
         same_url.release()
         ACTIVE.release()
@@ -816,6 +836,47 @@ def list_files(ext_set: set[str], kind: str = "video") -> list[dict]:
     return files[:LIST_LIMIT]
 
 
+def dedupe_files() -> dict:
+    """Move all-but-the-newest of identical (size, extension) files to .trash.
+    Keeps the newest per group, so nothing the user most recently saved is lost."""
+    if not DOWNLOAD_DIR.is_dir():
+        return {"ok": True, "removed": [], "freed": 0}
+    groups: dict[tuple, list] = {}
+    for entry in DOWNLOAD_DIR.iterdir():
+        if not entry.is_file() or entry.name.startswith("."):
+            continue
+        if INTERMEDIATE_RE.search(entry.stem):
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        groups.setdefault((st.st_size, entry.suffix.lower()), []).append((st.st_mtime, entry))
+    trash = DOWNLOAD_DIR / ".trash"
+    removed, freed = [], 0
+    for (_size, _ext), items in groups.items():
+        if len(items) < 2:
+            continue
+        items.sort(key=lambda t: t[0], reverse=True)  # newest first
+        for _mtime, entry in items[1:]:
+            try:
+                freed += entry.stat().st_size
+            except OSError:
+                pass
+            try:
+                trash.mkdir(parents=True, exist_ok=True)
+                dest = trash / entry.name
+                n = 0
+                while dest.exists():
+                    n += 1
+                    dest = trash / f"{entry.stem}_{n}{entry.suffix}"
+                entry.replace(dest)
+                removed.append(entry.name)
+            except OSError:
+                pass
+    return {"ok": True, "removed": removed, "freed": freed}
+
+
 def _apply_loudnorm(job: "Job") -> None:
     """EBU R128 loudness pass on the finished file. Container-aware and best-effort:
     unsupported containers are left untouched (never fail an otherwise-good download)."""
@@ -1149,6 +1210,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not file or not op:
                     return self._json({"error": "file/op kerak"}, 400)
                 return self._json(convert_media(file, op, body.get("params") or {}))
+            if path == "/api/log":
+                try:
+                    if LOG_FILE.is_file():
+                        LOG_FILE.write_text("", encoding="utf-8")
+                    return self._json({"ok": True})
+                except OSError as exc:
+                    return self._json({"ok": False, "error": str(exc)[:120]})
+            if path == "/api/dedupe":
+                return self._json(dedupe_files())
             if path == "/api/download":
                 url = str(body.get("url", "")).strip()
                 preset = str(body.get("preset", "best")).strip().lower()
@@ -1246,6 +1316,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "src": "/media/" + quote(out.name)})
             return self._json({"error": "not found"}, 404)
         except Exception as exc:  # noqa: BLE001
+            _log(f"POST {path} error: {exc}")
             return self._json({"error": str(exc)[:300]}, 500)
 
     def _get_api(self, path: str) -> None:
@@ -1273,6 +1344,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/ffmpeg":
             ok = ffmpeg_available()
             return self._json({"available": ok, "location": ffmpeg_opts().get("ffmpeg_location", "")})
+        if path == "/api/log":
+            lines = []
+            try:
+                if LOG_FILE.is_file():
+                    lines = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]
+            except OSError:
+                pass
+            return self._json({"lines": lines})
         if path == "/api/auth":
             ck = DATA / "cookies.txt"
             n = 0

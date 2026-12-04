@@ -476,6 +476,7 @@ h1.h1--sm { font-size: 24px; }
 .ig-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--text-muted); flex: none; }
 .ig-row.on .ig-dot { background: #2fbf5f; }
 .ig-status { font-size: 13px; color: var(--text); flex: 1; }
+.log-box { margin: 8px 0; padding: 10px 12px; max-height: 180px; overflow: auto; border-radius: var(--radius-md); background: var(--panel-soft); color: var(--text-muted); font: 11px/1.5 ui-monospace, "SF Mono", Menlo, monospace; white-space: pre-wrap; word-break: break-word; }
 .file-list { display: flex; flex-direction: column; gap: 6px; }
 /* the Video↔Audio switch gets a soft cross-move instead of a hard cut */
 .file-list.swap { animation: list-swap var(--duration-slow) var(--ease-out) both; }

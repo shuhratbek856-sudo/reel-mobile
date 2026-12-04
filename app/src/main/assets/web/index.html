@@ -170,6 +170,7 @@
             </div>
             <button class="lib-tool-btn" id="lib-sort" type="button" aria-label="Saralash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M6 12h12M10 18h4"/></svg><span id="lib-sort-label">Sana</span></button>
             <button class="lib-tool-btn" id="lib-select" type="button" aria-pressed="false" aria-label="Ko'p tanlash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></button>
+            <button class="lib-tool-btn" id="lib-dedupe" type="button" aria-label="Takrorlarni tozalash" title="Takrorlarni tozalash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/><path d="M13 11v6M17 11v6"/></svg></button>
           </div>
           <div class="file-list" id="file-list"></div>
           <div class="sel-bar" id="sel-bar" hidden>
@@ -211,6 +212,16 @@
               <small id="engine-detail">Buzilgan saytlarni tuzatish uchun dvigatelni yangilang.</small>
               <div class="field-row"><span class="t">ffmpeg</span><span class="ver-badge" id="ffmpeg-status">—</span></div>
               <button class="btn btn--secondary btn--mini" id="engine-update" type="button">Dvigatelni yangilash</button>
+            </div>
+            <div class="field">
+              <div class="field-row"><span class="t">Xato jurnali</span><span class="ver-badge" id="log-count">0</span></div>
+              <small>Yuklash/xatolar shu yerda yozib boriladi — muammoni aniqlash uchun yuboring.</small>
+              <pre class="log-box" id="log-box" hidden></pre>
+              <div class="repo-row">
+                <button class="btn btn--secondary btn--mini" id="log-view" type="button">Ko'rish</button>
+                <button class="btn btn--ghost btn--mini" id="log-copy" type="button" hidden>Nusxalash</button>
+                <button class="btn btn--ghost btn--mini" id="log-clear" type="button" hidden>Tozalash</button>
+              </div>
             </div>
             <div class="field" id="mini-field">
               <div class="field-row field-toggle">

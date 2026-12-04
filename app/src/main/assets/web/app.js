@@ -1551,6 +1551,20 @@ $("lib-sort").addEventListener("click", () => {
   if (state.libCache[kind]) paintFiles($("file-list"), state.libCache[kind]);
 });
 $("lib-select").addEventListener("click", () => setSelectMode(!state.selectMode));
+if ($("lib-dedupe")) $("lib-dedupe").addEventListener("click", () => {
+  askConfirm({
+    title: "Takrorlarni tozalash", name: "Bir xil fayllar",
+    meta: "Har bir takror guruhida eng yangisi saqlanadi, qolganlari chiqindiga.", yes: "Tozalash",
+    onYes: async () => {
+      try {
+        const r = await api.post("/api/dedupe", {});
+        const n = (r.removed || []).length;
+        toast(n ? `✓ ${n} ta takror ochildi · ${fmtBytes(r.freed || 0)}` : "● Takror topilmadi");
+        state.libCache = {}; loadLibrary();
+      } catch (ex) { toast("✕ " + ex.message); }
+    },
+  });
+});
 $("sel-cancel").addEventListener("click", () => setSelectMode(false));
 $("sel-del").addEventListener("click", () => {
   const names = state.selected ? [...state.selected] : [];
@@ -2450,6 +2464,29 @@ if ($("engine-update")) $("engine-update").addEventListener("click", async () =>
     else toast("✕ " + (r.error || "yangilanmadi"));
   } catch (ex) { toast("✕ " + ex.message); }
   finally { b.disabled = false; }
+});
+
+/* ---------- crash journal ---------- */
+let _logText = "";
+async function loadLog() {
+  try {
+    const r = await api.get("/api/log");
+    const lines = r.lines || [];
+    _logText = lines.join("\n");
+    if ($("log-count")) $("log-count").textContent = String(lines.length);
+    if ($("log-box")) { $("log-box").textContent = _logText || "(bo'sh)"; $("log-box").hidden = false; }
+    if ($("log-copy")) $("log-copy").hidden = false;
+    if ($("log-clear")) $("log-clear").hidden = false;
+  } catch { /* ignore */ }
+}
+if ($("log-view")) $("log-view").addEventListener("click", loadLog);
+if ($("log-copy")) $("log-copy").addEventListener("click", () => {
+  try { navigator.clipboard && navigator.clipboard.writeText(_logText || ""); toast("✓ Nusxa olindi"); }
+  catch { toast("✕ Nusxa olinmadi"); }
+});
+if ($("log-clear")) $("log-clear").addEventListener("click", async () => {
+  try { await api.post("/api/log", { clear: true }); loadLog(); toast("✓ Tozalandi"); }
+  catch { toast("✕ Tozalanmadi"); }
 });
 if ($("repo-save")) $("repo-save").addEventListener("click", () => {
   if (!(window.ReelBridge && ReelBridge.setRepo)) return;
