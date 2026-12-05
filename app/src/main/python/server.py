@@ -1299,7 +1299,10 @@ def thumb_bytes(name: str) -> tuple[bytes, str] | None:
     if not ffmpeg_available():
         return None  # cannot extract a frame without ffmpeg
     tmp = THUMB_DIR / (key + ".part.jpg")
-    rc, _err = run_ffmpeg(["-y", "-ss", "1", "-i", str(src), "-frames:v", "1",
+    # GIFs are often only a few frames; seeking to 1s can land past the end and
+    # yield nothing. Take the first frame for gifs, a 1s-in frame for videos.
+    seek = [] if ext == "gif" else ["-ss", "1"]
+    rc, _err = run_ffmpeg(["-y", *seek, "-i", str(src), "-frames:v", "1",
                            "-vf", "scale=240:-2", "-q:v", "4", str(tmp)], timeout=30)
     if rc != 0 or not tmp.is_file() or tmp.stat().st_size < 64:
         try:
@@ -1348,6 +1351,8 @@ def list_files(ext_set: set[str], kind: str = "video") -> list[dict]:
             info = entry.stat()
         except OSError:
             continue  # vanished mid-scan
+        if info.st_size <= 0:
+            continue  # a 0-byte leftover (crashed/killed job) is not a real file
         files.append({"name": entry.name, "extension": entry.suffix[1:].lower(),
                       "size": info.st_size, "modifiedAt": info.st_mtime})
     files.sort(key=lambda f: f["modifiedAt"], reverse=True)
@@ -1795,10 +1800,11 @@ def _run_tool(job: Job) -> None:
         job.status = "error"; job.error = str(exc)[:180]; return
     stamp = int(time.time() * 1000) % 100000000
     out = DOWNLOAD_DIR / f"{src.stem[:44]}_{tid}{stamp}.{ext}"
+    tmp = DOWNLOAD_DIR / f".{src.stem[:44]}_{tid}{stamp}.part.{ext}"  # hidden until done
     job.title = src.name
     job.status = "processing"; job.percent = 0.0
     cmd = [ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-y", "-threads", FF_THREADS,
-           *in_opts, "-i", str(src), *out_opts, "-progress", "pipe:1", "-nostats", str(out)]
+           *in_opts, "-i", str(src), *out_opts, "-progress", "pipe:1", "-nostats", str(tmp)]
     with FF_LOCK:
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -1810,7 +1816,7 @@ def _run_tool(job: Job) -> None:
         try:
             for line in proc.stdout:  # type: ignore[union-attr]
                 if job.cancel_event.is_set():
-                    proc.kill(); out.unlink(missing_ok=True)
+                    proc.kill(); tmp.unlink(missing_ok=True)
                     job.status = "cancelled"; job.error = "Bekor qilindi"; return
                 line = line.strip()
                 if line.startswith("out_time_us="):
@@ -1823,18 +1829,23 @@ def _run_tool(job: Job) -> None:
                 elif "=" not in line and line:
                     errbuf.append(line)
                 if time.time() - start > FF_TIMEOUT:
-                    proc.kill(); out.unlink(missing_ok=True)
+                    proc.kill(); tmp.unlink(missing_ok=True)
                     job.status = "error"; job.error = "Vaqt tugadi (telefonni asrash uchun to'xtatildi)"; return
             proc.wait(timeout=30)
         except (subprocess.TimeoutExpired, OSError) as exc:
-            proc.kill(); out.unlink(missing_ok=True)
+            proc.kill(); tmp.unlink(missing_ok=True)
             job.status = "error"; job.error = str(exc)[:180]; return
         if proc.returncode != 0:
-            out.unlink(missing_ok=True)
+            tmp.unlink(missing_ok=True)
             job.status = "error"; job.error = (" | ".join(errbuf[-2:]) or "ffmpeg xatosi")[:200]; return
-    if not out.is_file() or out.stat().st_size == 0:
-        out.unlink(missing_ok=True)
+    if not tmp.is_file() or tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
         job.status = "error"; job.error = "Bo'sh natija"; return
+    try:
+        tmp.replace(out)  # atomic rename -> appears complete at once, never a 0-byte entry
+    except OSError as exc:
+        tmp.unlink(missing_ok=True)
+        job.status = "error"; job.error = str(exc)[:180]; return
     job.percent = 100.0; job.filepath = str(out); job.status = "done"
 
 
