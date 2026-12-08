@@ -21,6 +21,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.MediaStore;
@@ -104,6 +106,17 @@ public class MainActivity extends Activity {
     private static final String KEY_UPDATE_LATER = "update_later_until";
     private static final String KEY_UPDATE_LATER_VERSION = "update_later_version";
     private volatile int pendingUpdateCode = 0;
+    /* Foreground update poll: checkForShellUpdate() used to run only on
+       resume, so "yangi versiya" appeared only after leaving and re-entering
+       the app. While resumed, re-check every 60s (single-flight inside
+       checkForShellUpdate; no-op when auto-update is off). */
+    private final Handler updatePoll = new Handler(Looper.getMainLooper());
+    private final Runnable updatePollTick = new Runnable() {
+        @Override public void run() {
+            checkForShellUpdate();
+            updatePoll.postDelayed(this, 60000);
+        }
+    };
     /* Auto-update source when the user has not set one. The A-variant has no PC
        server, so GitHub releases is its only channel; pointing it here means the
        very first install already self-updates on every later build. */
@@ -870,6 +883,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        updatePoll.removeCallbacks(updatePollTick);
         if (!inPictureInPicture()) web.onPause();
     }
 
@@ -883,6 +897,8 @@ public class MainActivity extends Activity {
         tCreate = SystemClock.uptimeMillis();
         tUiPaint = 0; tRendered = 0; bootInfoShown = false;
         checkForShellUpdate();
+        updatePoll.removeCallbacks(updatePollTick);
+        updatePoll.postDelayed(updatePollTick, 60000);
     }
 
     @Override

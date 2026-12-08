@@ -488,7 +488,7 @@ $("link-form").addEventListener("submit", async (e) => {
       show("video");
     } catch (ex) {
       if (tok !== state.probeTok) { clearInterval(tick); return; }
-      showErr(err, "✕ " + ex.message);
+      showErr(err, (ex.network && engineWarming()) ? "● " + warmingMsg() : "✕ " + ex.message);
     } finally {
       clearInterval(tick);
       if (tok === state.probeTok) { btn.disabled = false; btn.textContent = orig; }
@@ -895,7 +895,7 @@ async function quickDownload(url) {
       toast("● " + (ex.data.error || "Bu video allaqachon kutubxonada"));
       goTab("library");
     } else {
-      toast("✕ " + ex.message);
+      toast((ex.network && engineWarming()) ? "● " + warmingMsg() : "✕ " + ex.message);
     }
   }
 }
@@ -1627,6 +1627,7 @@ async function capAdd() {
     showErr(err, "● Bu havola ro‘yxatda allaqachon bor.");
     return;
   }
+  wakeEngine();
   $("cap-analyze").disabled = true;
   try {
     const p = await api.post("/api/probe", { url });
@@ -1642,7 +1643,7 @@ async function capAdd() {
     renderCap();
     capChrome();
   } catch (ex) {
-    showErr(err, "✕ " + ex.message);
+    showErr(err, (ex.network && engineWarming()) ? "● " + warmingMsg() : "✕ " + ex.message);
   } finally {
     $("cap-analyze").disabled = false;
   }
@@ -2048,7 +2049,7 @@ $("sel-del").addEventListener("click", () => {
   });
 });
 
-async function loadLibrary() {
+async function loadLibrary(retry = 0) {
   const list = $("file-list");
   const kind = state.libKind;
   /* Skeleton only when the request is actually slow (>200 ms). Over LAN the
@@ -2078,7 +2079,13 @@ async function loadLibrary() {
   } catch (ex) {
     clearTimeout(skel);
     if (skelShown) list.textContent = "";
-    toast("\u2715 " + ex.message);
+    if (ex && ex.network && engineWarming() && retry < 15) {
+      /* Engine still booting (woken by the tab tap a moment ago): retry
+         quietly instead of flashing "Aloqa uzildi" right at entry. */
+      setTimeout(() => { if (state.libKind === kind) loadLibrary(retry + 1); }, 1800);
+      return;
+    }
+    toast(ex && ex.network && engineWarming() ? "● " + warmingMsg() : "\u2715 " + ex.message);
   }
 }
 
