@@ -88,3 +88,18 @@ def start(files_dir, native_lib_dir, download_dir, web_dir, port):
 
     _log("server loaded, local=%s port=%s" % (server.LOCAL_MODE, port))
     server.serve(host="127.0.0.1", port=port)
+
+
+def warm():
+    """Pre-import the yt-dlp/engine machinery off the critical path.
+
+    Called from a background-priority Java thread right after the server is
+    answering, so the first probe/download does not pay the full import
+    (extractor registration etc.) while the user waits.
+    """
+    try:
+        import yt_dlp  # noqa: F401
+        from videodl.engine import DownloadEngine  # noqa: F401
+        _log("warmup done")
+    except Exception as exc:  # best-effort only
+        _log("warmup failed: %s" % exc)

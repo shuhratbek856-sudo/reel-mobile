@@ -61,7 +61,7 @@ public final class KeepAliveService extends Service {
             } catch (Exception ignored) { /* server not ready yet */ }
             // Always keep polling while the service lives, so finished downloads are
             // announced even when the UI is closed, and the process stays warm.
-            poll.postDelayed(this, activeCount > 0 ? 3000 : 8000);
+            poll.postDelayed(this, activeCount > 0 ? 3000 : 15000);
         }
     };
 

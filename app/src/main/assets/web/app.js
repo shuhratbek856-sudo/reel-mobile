@@ -3412,7 +3412,7 @@ document.addEventListener("visibilitychange", () => {
   requestAnimationFrame(() => requestAnimationFrame(() => {
     document.documentElement.classList.remove("bg-off");
   }));
-  try { if (navigator.deviceMemory && navigator.deviceMemory <= 3) document.documentElement.classList.add("low-power"); } catch { /* unsupported */ }
+  try { if (navigator.deviceMemory && navigator.deviceMemory <= 4) document.documentElement.classList.add("low-power"); } catch { /* unsupported */ }
   refreshIgStatus();
   /* one-time migration: the default quality is 720p now (it used to be "best",
      and old chip-clicks had persisted it). Settings owns this value from now on. */
@@ -3462,8 +3462,8 @@ document.addEventListener("visibilitychange", () => {
     registerSW();
   } else {
     (async () => {
-      for (let i = 0; i < 90; i++) {
-        await new Promise((r) => setTimeout(r, 700));
+      for (let i = 0; i < 50; i++) {
+        await new Promise((r) => setTimeout(r, 1200));
         if (await ensureInit()) {
           if (initCache && initCache.build) uiBuild = initCache.build;
           registerSW();

@@ -54,6 +54,7 @@ import com.chaquo.python.android.AndroidPlatform;
 
 import org.json.JSONObject;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -63,6 +64,7 @@ import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
@@ -130,6 +132,11 @@ public class MainActivity extends Activity {
     // so the front-end paints instantly while the Python engine is still booting.
     private volatile File webDir;
     private volatile boolean uiLoaded = false;
+    // Static web bytes, cached for the life of the PROCESS (not the Activity):
+    // a swipe-close + reopen recreates the Activity but keeps the process, and
+    // on eMMC storage re-reading app.js/styles.css from disk every launch is
+    // pure latency. Total web payload is ~350 KB. Cleared on re-extract.
+    private static final ConcurrentHashMap<String, byte[]> WEB_CACHE = new ConcurrentHashMap<>();
     // ---- cold-start diagnostics (v4.45.2): measure where the launch freeze is.
     // Process.getStartUptimeMillis() is the true process birth; these are elapsed
     // uptime stamps of the first real UI paint and of the server answering /api.
@@ -318,7 +325,13 @@ public class MainActivity extends Activity {
                     if (!f.isFile()) return null;
                     String mime = mimeFor(f.getName());
                     boolean text = mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json");
-                    WebResourceResponse resp = new WebResourceResponse(mime, text ? "UTF-8" : null, new FileInputStream(f));
+                    String cacheKey = f.getAbsolutePath();
+                    byte[] bytes = WEB_CACHE.get(cacheKey);
+                    if (bytes == null) {
+                        bytes = readAllFile(f);
+                        WEB_CACHE.put(cacheKey, bytes);
+                    }
+                    WebResourceResponse resp = new WebResourceResponse(mime, text ? "UTF-8" : null, new ByteArrayInputStream(bytes));
                     resp.setStatusCodeAndReasonPhrase(200, "OK");
                     return resp;
                 } catch (Exception e) {
@@ -447,6 +460,7 @@ public class MainActivity extends Activity {
         String ver = BuildConfig.VERSION_NAME;
         File webStamp = new File(webDir, ".ver");
         if (!slurp(webStamp).equals(ver)) {
+            WEB_CACHE.clear();
             setBoot("Interfeys ochilmoqdaРІР‚В¦");
             deleteRecursive(webDir);
             copyAssets("web", webDir);
@@ -591,9 +605,25 @@ public class MainActivity extends Activity {
             }
         });
 
+        /* 5b. Pre-warm the yt-dlp import in the background (lowest priority):
+               the FIRST probe/download otherwise pays the full yt-dlp/engine
+               import on the critical path. Python's import lock serializes
+               this with any concurrent first request, so it can only help. */
+        new Thread(new Runnable() {
+            @Override public void run() {
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                try {
+                    Python.getInstance().getModule("mobile_entry").callAttr("warm");
+                } catch (Throwable ignored) { /* warm-up is best-effort */ }
+            }
+        }, "reel-warm").start();
+
         /* 6. Termux libraries (ffmpeg's ~91 deps, 47 MB) — unpacked now, AFTER the
               server is already answering, so it never delays the first screen or /api. */
         try {
+            // Background priority: decompression must not steal cores from the
+            // WebView renderer/UI on a 4-core-class phone (A05s).
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
             File stamp = new File(tmxlib, ".done");
             if (!slurp(stamp).equals(BuildConfig.VERSION_NAME)) {
                 deleteRecursive(tmxlib);
@@ -650,6 +680,17 @@ public class MainActivity extends Activity {
         if (ext.equals("svg")) return "image/svg+xml";
         String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
         return m != null ? m : "application/octet-stream";
+    }
+
+    private static byte[] readAllFile(File f) throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream((int) Math.min(f.length(), 1 << 20));
+        InputStream in = new FileInputStream(f);
+        try {
+            pump(in, out);
+        } finally {
+            in.close();
+        }
+        return out.toByteArray();
     }
 
     private static String slurp(File f) {

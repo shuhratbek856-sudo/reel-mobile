@@ -716,10 +716,21 @@ select.mini:hover { border-color: var(--text-faint); }
    the top scroll-jank sources on a low-end GPU. app.js adds .low-power when
    navigator.deviceMemory <= 3. */
 html.low-power .tabs { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--surface); }
-html.low-power .blob { animation: none !important; }
+html.low-power .blob { animation: none !important; will-change: auto; }
 /* Keep the soft gradient background on low-power devices, just frozen (no per-frame
    drift). Only the animation and the blur are expensive; a static gradient is cheap. */
 html.low-power .bg-motion { display: block; }
+/* A05s-class tuning (4 GB RAM, Adreno 610): permanent compositor layers are
+   pure memory/raster cost there. Drop will-change promotion (blobs, main,
+   every library row, tab/segment indicators), the per-row stagger animation
+   (38ms * row index delays the tail of long libraries for seconds) and the
+   per-screen entrance animation — tab switches become instant. */
+html.low-power main,
+html.low-power .file-list .file-row,
+html.low-power .tab-ind,
+html.low-power .seg-ind { will-change: auto; }
+html.low-power .file-list .file-row { animation: none; }
+html.low-power .view.on { animation: none; }
 /* Cold-start guard: the animated background stays off until the first real frame
    has painted (app.js removes this class), so it can never delay the launch paint. */
 html.bg-off .bg-motion { display: none !important; }
