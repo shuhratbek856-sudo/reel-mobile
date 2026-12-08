@@ -150,6 +150,7 @@ public class MainActivity extends Activity {
     // evaluating an unregister script once, then reloading — WITHOUT wiping
     // localStorage, so theme / repo / Serper key survive the update.
     private volatile boolean needPurgeSW = false;
+    private volatile boolean swPurgeSettled = false;
     private static final int REQ_IG_LOGIN = 71;
     private FrameLayout rootView;
     private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
@@ -355,17 +356,41 @@ public class MainActivity extends Activity {
                    correct front-end is served straight from disk. localStorage is kept. */
                 if (needPurgeSW) {
                     needPurgeSW = false;
+                    // Unregister + delete caches, then reload FROM JS only after
+                    // those promises settle (2.5s race timeout). The old code
+                    // fired the async unregister and reloaded after a fixed
+                    // 350ms: on a slow phone the reload raced the unregister,
+                    // the stale SW kept control of the reload, served a
+                    // mismatched cached bundle (old index + new app.js), and
+                    // the app froze right after the home screen painted.
                     view.evaluateJavascript(
                         "(function(){try{"
-                        + "if('serviceWorker' in navigator){navigator.serviceWorker.getRegistrations().then(function(rs){for(var i=0;i<rs.length;i++){try{rs[i].unregister();}catch(e){}}});}"
-                        + "if(window.caches){caches.keys().then(function(ks){for(var j=0;j<ks.length;j++){try{caches.delete(ks[j]);}catch(e){}}});}"
-                        + "}catch(e){}})();", null);
+                        + "try{sessionStorage.setItem('rm.purgeReload','1');}catch(e){}"
+                        + "var ps=[];"
+                        + "if('serviceWorker' in navigator){ps.push(navigator.serviceWorker.getRegistrations().then(function(rs){return Promise.allSettled(rs.map(function(r){try{return r.unregister();}catch(e){return null;}}));}).catch(function(){}));}"
+                        + "if(window.caches){ps.push(caches.keys().then(function(ks){return Promise.allSettled(ks.map(function(k){return caches.delete(k);}));}).catch(function(){}));}"
+                        + "var done=function(){setTimeout(function(){location.reload();},30);};"
+                        + "Promise.race([Promise.allSettled(ps),new Promise(function(res){setTimeout(res,2500);})]).then(done,done);"
+                        + "}catch(e){try{location.reload();}catch(_){}}})()", null);
+                    // Watchdog: if the JS-driven reload never lands (blocked
+                    // script / dead renderer), force one fresh load after 6s.
+                    // Skipped when the reload already ran (sessionStorage flag
+                    // survives it) or a normal finish has been seen since.
                     final WebView v = view;
                     v.postDelayed(new Runnable() {
-                        @Override public void run() { v.reload(); }
-                    }, 350);
+                        @Override public void run() {
+                            if (swPurgeSettled) return;
+                            v.evaluateJavascript(
+                                "(function(){try{return sessionStorage.getItem('rm.purgeReload')||'0';}catch(e){return '0';}})()",
+                                result -> {
+                                    if (swPurgeSettled) return;
+                                    if (!"\"1\"".equals(result)) v.loadUrl("http://" + LOCAL + "/");
+                                });
+                        }
+                    }, 6000);
                     return;
                 }
+                swPurgeSettled = true;
                 // The front-end has painted: drop the failure panel if it is up.
                 // UNCONDITIONAL on serverReady — the engine is lazy (cold start)
                 // or already warm (KeepAlive), and either way the flag must

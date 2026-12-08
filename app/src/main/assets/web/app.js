@@ -3425,19 +3425,36 @@ document.addEventListener("visibilitychange", () => {
      STALE worker left by an older build is the classic cause of the "app opens
      frozen / blank, nothing works" state after an update. Purge any existing
      workers + their caches so the WebView always loads the real, current UI. */
-  function purgeServiceWorkers() {
+  async function purgeServiceWorkers() {
+    let had = false;
     try {
       if ("serviceWorker" in navigator) {
-        navigator.serviceWorker.getRegistrations().then((regs) => {
-          for (const r of regs) { try { r.unregister(); } catch (e) {} }
-        }).catch(() => {});
+        const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+        had = had || regs.length > 0 || !!navigator.serviceWorker.controller;
+        await Promise.allSettled(regs.map((r) => r.unregister().catch(() => {})));
       }
       if (window.caches) {
-        caches.keys().then((ks) => { for (const k of ks) { try { caches.delete(k); } catch (e) {} } }).catch(() => {});
+        const ks = await caches.keys().catch(() => []);
+        had = had || ks.length > 0;
+        await Promise.allSettled(ks.map((k) => caches.delete(k).catch(() => {})));
       }
     } catch (e) { /* ignore */ }
+    return had;
   }
-  if (isLocal()) purgeServiceWorkers();
+  if (isLocal()) {
+    /* If a stale worker/cache actually existed, reload ONCE after the purge
+       settles so this load is re-served fresh from disk (the reload-loop
+       risk is capped by the sessionStorage guard). No worker -> no reload,
+       normal launches are untouched. */
+    purgeServiceWorkers().then((had) => {
+      if (!had) return;
+      try {
+        if (sessionStorage.getItem("rm.swpurge")) return;
+        sessionStorage.setItem("rm.swpurge", "1");
+      } catch { return; }
+      location.reload();
+    }).catch(() => {});
+  }
   const registerSW = () => {
     if (isLocal()) return;   // APK never needs the offline worker (see purge above)
     if (!(window.isSecureContext && "serviceWorker" in navigator)) return;

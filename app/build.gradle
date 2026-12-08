@@ -11,8 +11,8 @@ android {
         applicationId "com.reel.mobile"
         minSdk 24
         targetSdk 34
-        versionCode 20073
-        versionName "4.45.7"
+        versionCode 20074
+        versionName "4.45.8"
         // NOTE: no abiFilters here. abiFilters is a Set, so any list in
         // defaultConfig would ADD to each flavour's list and make every APK carry
         // both interpreters. Each flavour defines its own single ABI below.
