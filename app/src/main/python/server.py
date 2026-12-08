@@ -77,18 +77,18 @@ REEL_RESOURCES = Path(
 # On Android, videodl is a sibling package sitting next to server.py on
 # sys.path, so try the plain relative import first. Only if that fails do we
 # fall back to the PC layout, where videodl lives under REEL_RESOURCES.
+# NOTE: DownloadEngine/DownloadRequest are intentionally NOT imported here — they
+# pull in more of the stdlib and yt-dlp machinery, and every function that needs
+# them does a local import. Keeping them out of module scope shaves seconds off
+# the embedded Python's cold start, which is what made the app feel frozen.
 try:
     from videodl import config as videodl_config  # noqa: E402
     from videodl import history, presets  # noqa: E402
-    from videodl.engine import DownloadEngine  # noqa: E402
-    from videodl.models import DownloadRequest  # noqa: E402
 except ImportError:
     if str(REEL_RESOURCES) not in sys.path:
         sys.path.insert(0, str(REEL_RESOURCES))
     from videodl import config as videodl_config  # noqa: E402
     from videodl import history, presets  # noqa: E402
-    from videodl.engine import DownloadEngine  # noqa: E402
-    from videodl.models import DownloadRequest  # noqa: E402
 
 PORT = int(os.environ.get("REEL_MOBILE_PORT", "8787"))
 # Optional shared secret: when set, every /api/* call must send X-Reel-Token.
@@ -142,10 +142,11 @@ def configure_videodl() -> None:
 
 def current_settings() -> videodl_config.Settings:
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    ck = DATA / "cookies.txt"
     return videodl_config.Settings(
         download_dir=str(DOWNLOAD_DIR),
         default_preset="best",
-        filename_template="%(title).180s [%(id)s].%(ext)s",
+        filename_template="%(title).180B [%(id)s].%(ext)s",
         create_subfolders_by_site=False,
         windows_safe_filenames=True,
         ignore_existing=True,
@@ -155,6 +156,7 @@ def current_settings() -> videodl_config.Settings:
         concurrent_fragments=4,
         http_chunk_size="10M",
         noplaylist=True,
+        cookiefile=str(ck) if ck.is_file() else "",
     )
 
 
@@ -350,6 +352,8 @@ def url_lock(url: str) -> threading.Lock:
     with URL_LOCKS_GUARD:
         lock = URL_LOCKS.get(url)
         if lock is None:
+            if len(URL_LOCKS) > 256:  # bound the map: one entry per distinct url ever seen
+                URL_LOCKS.clear()
             lock = URL_LOCKS[url] = threading.Lock()
         return lock
 
@@ -501,18 +505,26 @@ def ydl_opts_for(job: "Job") -> dict:
 
 def _run_download(job: Job) -> None:
     partials = DOWNLOAD_DIR / ".partials" / job.id
-    acquired = ACTIVE.acquire(timeout=6 * 3600)
+    if job.cancel_event.is_set():
+        job.status = "cancelled"; job.error = "Bekor qilindi"; return
+    acquired = ACTIVE.acquire(timeout=30 * 60)
     if not acquired:
         job.status = "error"
         job.error = "Navbat juda uzun — keyinroq qayta urinib ko'ring"
         return
+    if job.cancel_event.is_set():
+        ACTIVE.release()
+        job.status = "cancelled"; job.error = "Bekor qilindi"; return
     same_url = url_lock(job.url)
-    url_held = same_url.acquire(timeout=6 * 3600)
+    url_held = same_url.acquire(timeout=30 * 60)
     if not url_held:
         ACTIVE.release()
         job.status = "error"
         job.error = "Bu havola allaqachon yuklanmoqda — birozdan keyin qayta urinib ko'ring"
         return
+    if job.cancel_event.is_set():
+        same_url.release(); ACTIVE.release()
+        job.status = "cancelled"; job.error = "Bekor qilindi"; return
     try:
         # Per-job temp dir: videodl's shared .partials cleanup would otherwise
         # delete in-flight fragments of other concurrent jobs on any error.
@@ -561,10 +573,7 @@ def _run_download(job: Job) -> None:
     finally:
         same_url.release()
         ACTIVE.release()
-        try:
-            partials.rmdir()
-        except OSError:
-            pass
+        shutil.rmtree(partials, ignore_errors=True)
 
 
 PROBE_CACHE: dict[str, tuple[float, dict]] = {}
@@ -642,6 +651,79 @@ def _collect_images(info: dict) -> list[str]:
     return urls
 
 
+def _ig_has_session(ck: Path) -> bool:
+    """True only if cookies.txt carries a real Instagram session. sessionid is
+    HttpOnly, so IgLoginActivity writes it on a '#HttpOnly_...' line — those lines
+    must be parsed, not skipped (unlike the old /api/auth check)."""
+    if not ck.exists():
+        return False
+    try:
+        for ln in ck.read_text(encoding="utf-8", errors="replace").splitlines():
+            ln = ln.strip()
+            if not ln or (ln.startswith("#") and not ln.startswith("#HttpOnly_")):
+                continue
+            body = ln[len("#HttpOnly_"):] if ln.startswith("#HttpOnly_") else ln
+            f = body.split("\t")          # domain flag path secure expiry name value
+            if len(f) >= 7 and f[5].strip() == "sessionid" and f[6].strip():
+                return True
+    except OSError:
+        return False
+    return False
+
+
+_SUPPORTED_HOSTS: set[str] | None = None
+
+
+def supported_hosts() -> set[str]:
+    """Cached set of registrable domains referenced by yt-dlp extractors, derived
+    by scanning each extractor's _VALID_URL for host-like tokens. Cheap superset;
+    exactness for a single URL is confirmed by url_supported()."""
+    global _SUPPORTED_HOSTS
+    if _SUPPORTED_HOSTS is not None:
+        return _SUPPORTED_HOSTS
+    hosts: set[str] = set()
+    try:
+        from yt_dlp.extractor import gen_extractor_classes
+        # _VALID_URL is a str for most extractors but a LIST for ~38 of them, and
+        # the patterns escape dots (youtube\.com). Iterate every pattern, drop the
+        # regex backslashes, then match host tokens. A single list/odd pattern must
+        # not abort the whole scan — that produced a 3-entry list on device.
+        host_re = re.compile(r"[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.[a-z]{2,}")
+        for cls in gen_extractor_classes():
+            v = getattr(cls, "_VALID_URL", "") or ""
+            pats = v if isinstance(v, (list, tuple)) else [v]
+            for pat in pats:
+                if not isinstance(pat, str):
+                    continue
+                for tok in host_re.findall(pat.lower().replace("\\", "")):
+                    tok = tok.lstrip(".")
+                    if "%(" in tok or "{" in tok or len(tok) < 4:
+                        continue
+                    hosts.add(tok)
+    except Exception as exc:  # noqa: BLE001 — never break the UI on enumeration
+        _log(f"supported_hosts error: {exc}")
+    _SUPPORTED_HOSTS = hosts
+    return hosts
+
+
+def url_supported(url: str) -> bool:
+    """Authoritative single-URL check via yt-dlp's own extractor matching."""
+    try:
+        from yt_dlp.extractor import gen_extractor_classes
+        from yt_dlp.extractor.common import InfoExtractor
+        for cls in gen_extractor_classes():
+            if cls is InfoExtractor:
+                continue
+            try:
+                if cls.suitable(url) and cls.IE_NAME != "Generic":
+                    return True
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception as exc:  # noqa: BLE001
+        _log(f"url_supported error: {exc}")
+    return False
+
+
 def download_photos(url: str, kind: str = "photos") -> dict:
     """Download images (kind=photos) or Instagram stories (kind=stories).
     Stories are fetched with a real yt-dlp download so both the video and image
@@ -650,34 +732,74 @@ def download_photos(url: str, kind: str = "photos") -> dict:
     import yt_dlp  # local: honours engine hot-update
     ck = DATA / "cookies.txt"
     cookie = {"cookiefile": str(ck)} if ck.exists() else {}
+    has_session = _ig_has_session(ck)
 
     if kind == "stories":
         prefix = "hikoya"
-        try:
+        if not has_session:
+            return {"ok": False, "error":
+                    "Instagram sessiyasi topilmadi - 'Kirish' orqali qayta kiring"}
+
+        def _run(target, items):
+            # ignoreerrors=False => the REAL reason reaches us instead of None
             with yt_dlp.YoutubeDL({
-                "quiet": True, "no_warnings": True, "ignoreerrors": True,
-                "noplaylist": False, "playlist_items": "1-100",
-                "outtmpl": str(DOWNLOAD_DIR / (prefix + "_%(title).60B_%(id).6B.%(ext)s")),
+                "quiet": True, "no_warnings": True, "ignoreerrors": False,
+                "noplaylist": False, "playlist_items": items,
+                "outtmpl": str(DOWNLOAD_DIR /
+                                (prefix + "_%(title).60B_%(id).6B.%(ext)s")),
                 **cookie,
             }) as ydl:
-                info = ydl.extract_info(url, download=True)
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": f"Hikoya: {str(exc)[:180]}"}
-        saved: list[str] = []
-        def harvest(node):
+                return ydl.extract_info(target, download=True)
+
+        def _classify(exc):
+            low = str(exc).lower()
+            if "checkpoint" in low or "challenge" in low:
+                return ("Instagram xavfsizlik tekshiruvi (checkpoint) - "
+                        "brauzerda kiring va tasdiqlang")
+            if ("login" in low or "cookies" in low or "private" in low
+                    or "account" in low):
+                return ("Instagram login yoki ruxsat talab qilmoqda - sessiya "
+                        "amaldan qolgan bo'lishi mumkin, qayta kiring")
+            if ("page not found" in low or "not found" in low or "unavailable" in low
+                    or "removed" in low or "expired" in low or "404" in low):
+                return "Hikoya mavjud emas - ehtimol muddati tugagan (24 soat)"
+            return f"Hikoya yuklanmadi: {str(exc)[:160]}"
+
+        def _harvest(node, acc):
             if not isinstance(node, dict):
                 return
             for d in (node.get("requested_downloads") or []):
                 fp = d.get("filepath")
                 if fp and Path(fp).exists():
-                    saved.append(Path(fp).name)
+                    acc.append(Path(fp).name)
             for e in (node.get("entries") or []):
-                harvest(e)
-        harvest(info)
-        if not saved:
+                _harvest(e, acc)
+
+        m = re.search(r"instagram\.com/stories/([^/?#]+)/([^/?#]+)", url)
+        user = m.group(1) if m else None
+        saved: list[str] = []
+        last_err = None
+        # original URL first; if it was a single-story link that 404s, retry the
+        # user's whole story tray (a playlist yt-dlp resolves reliably with a session)
+        targets = [url]
+        if user and url.find(f"/stories/{user}/") >= 0:
+            tray = f"https://www.instagram.com/stories/{user}/"
+            if tray not in targets:
+                targets.append(tray)
+        for target in targets:
+            try:
+                _harvest(_run(target, "1-100"), saved)
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+            if saved:
+                break
+        if saved:
+            return {"ok": True, "count": len(saved), "files": saved}
+        if last_err is None and user:
             return {"ok": False, "error":
-                    "Hikoya topilmadi - Instagram login kerak yoki hikoya o'chgan"}
-        return {"ok": True, "count": len(saved), "files": saved}
+                    "Bu hikoya topilmadi - ehtimol o'chgan yoki ko'rishga ruxsat yo'q"}
+        return {"ok": False, "error": _classify(last_err) if last_err
+                else "Hikoya yuklanmadi"}
 
     # kind == "photos": scrape the image list (works for image posts / carousels)
     prefix = "rasm"
@@ -810,33 +932,100 @@ def search_query(q: str, n: int = 30) -> dict:
 SEARCH_JOBS: dict[str, dict] = {}
 SEARCH_LOCK = threading.Lock()
 
+# Multi-source search. YouTube uses yt-dlp's native ytsearch; the other social
+# networks (Instagram, X, TikTok, …) and general "web" search go through Serper
+# (a Google SERP API) with a site: filter, then the returned page URLs are handed
+# to yt-dlp for the actual download. Serper needs a user-supplied API key stored
+# in DATA/serper.key (free tier at serper.dev). Without a key those sources tell
+# the user to add one instead of silently returning nothing.
+SERPER_KEY_FILE = DATA / "serper.key"
+SERPER_URL = "https://google.serper.dev/search"
+# source id -> site: filter ("" = whole web). Order here is also the picker order.
+SEARCH_SOURCES = {
+    "youtube":    "",
+    "instagram":  "instagram.com",
+    "x":          "x.com",
+    "web":        "",
+    "tiktok":     "tiktok.com",
+    "facebook":   "facebook.com",
+    "reddit":     "reddit.com",
+    "pinterest":  "pinterest.com",
+    "vimeo":      "vimeo.com",
+    "twitch":     "twitch.tv",
+    "soundcloud": "soundcloud.com",
+    "telegram":   "t.me",
+    "tumblr":     "tumblr.com",
+}
 
-def _start_search(q: str, limit: int = 1000) -> dict:
+
+def serper_key() -> str:
+    try:
+        return SERPER_KEY_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _serper_search(query: str, num: int = 30) -> list[dict]:
+    """Call Serper and return organic results as search rows."""
+    key = serper_key()
+    if not key:
+        raise RuntimeError("serper-key-missing")
+    body = json.dumps({"q": query, "num": max(1, min(100, num))}).encode()
+    req = urllib.request.Request(SERPER_URL, data=body, method="POST")
+    req.add_header("X-API-KEY", key)
+    req.add_header("Content-Type", "application/json")
+    req.add_header("User-Agent", "Reel-Mobile")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = json.loads(r.read().decode("utf-8", "replace"))
+    rows: list[dict] = []
+    for o in (data.get("organic") or []):
+        link = (o.get("link") or "").strip()
+        if not link:
+            continue
+        rows.append({
+            "title": o.get("title") or link,
+            "url": link,
+            "duration": None,
+            "channel": o.get("snippet") or "",
+            "site": (o.get("sitelinks", {}) or {}).get("hostname")
+                    or (link.split("/")[2] if "://" in link else ""),
+            "thumbnail": o.get("image") or o.get("thumbnail") or "",
+        })
+    return rows
+
+
+def _start_search(q: str, limit: int = 1700, source: str = "youtube") -> dict:
     """Start a background search that pages through results incrementally, so the
     UI can show them as they arrive (infinite scroll) instead of blocking on one
     slow request for all of them."""
     q = (q or "").strip()
     if not q:
         return {"ok": False, "error": "So'rovni yozing"}
-    limit = max(1, min(1500, int(limit or 1000)))
+    source = (source or "youtube").strip().lower()
+    if source not in SEARCH_SOURCES:
+        source = "youtube"
+    limit = max(1, min(2000, int(limit or 1700)))
     sid = uuid.uuid4().hex[:12]
-    job = {"q": q, "limit": limit, "results": [], "done": False, "error": "",
-           "lock": threading.Lock()}
+    job = {"q": q, "limit": limit, "source": source, "results": [], "done": False,
+           "error": "", "cancelled": False, "lock": threading.Lock()}
     with SEARCH_LOCK:
         SEARCH_JOBS[sid] = job
         for k in list(SEARCH_JOBS.keys())[:-8]:  # keep only the 8 newest
             del SEARCH_JOBS[k]
-    threading.Thread(target=_search_worker, args=(sid, q, limit), daemon=True).start()
-    return {"ok": True, "id": sid}
+    threading.Thread(target=_search_worker, args=(sid, q, limit, source), daemon=True).start()
+    return {"ok": True, "id": sid, "source": source}
 
 
-def _search_worker(sid: str, q: str, limit: int) -> None:
+def _search_worker(sid: str, q: str, limit: int, source: str = "youtube") -> None:
     """Page the search in growing chunks so results stream into the UI instead of
     arriving in one slow batch. Each chunk appends only the entries not seen yet."""
-    import yt_dlp  # local: honours engine hot-update
     job = SEARCH_JOBS.get(sid)
     if not job:
         return
+    if source and source != "youtube":
+        _serper_worker(job, q, limit, source)
+        return
+    import yt_dlp  # local: honours engine hot-update
     base = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
             "skip_download": True, "ignoreerrors": True, "socket_timeout": 25}
     ck = DATA / "cookies.txt"
@@ -845,6 +1034,7 @@ def _search_worker(sid: str, q: str, limit: int) -> None:
     low = q.lower()
     is_url = low.startswith("http://") or low.startswith("https://")
     seen: set[str] = set()
+    start_ts = time.time()
 
     def ingest(info: dict) -> bool:
         for e in (info.get("entries") or []):
@@ -867,15 +1057,25 @@ def _search_worker(sid: str, q: str, limit: int) -> None:
                     return True
         return False
 
-    steps = [s for s in (30, 90, 200, 400, 700, 1000) if s <= limit] or [limit]
-    if steps[-1] < limit:
+    # Grow the result set in chunks. yt-dlp's ytsearch caps at 1000 per call, so for
+    # large limits we follow up with ytsearchall (streams everything) to top up.
+    steps = [s for s in (30, 90, 200, 400, 700) if s < limit] or [30]
+    if limit > 700:
+        steps.append(1000)
+    if limit > 1000:
+        steps.append("all")
+    elif steps[-1] < limit:
         steps.append(limit)
     try:
         for step in steps:
+            if job.get("cancelled") or time.time() - start_ts > 150:
+                break
             opts = dict(base)
             if is_url:
-                opts["playlist_items"] = f"1-{step}"
+                opts["playlist_items"] = f"1-{step}" if step != "all" else "1-1000"
                 target = q
+            elif step == "all":
+                target = f"ytsearchall:{q}"
             else:
                 target = f"ytsearch{step}:{q}"
             try:
@@ -885,6 +1085,35 @@ def _search_worker(sid: str, q: str, limit: int) -> None:
                     break
             except Exception:  # noqa: BLE001
                 continue
+    except Exception as exc:  # noqa: BLE001
+        with job["lock"]:
+            if not job["results"]:
+                job["error"] = str(exc)[:200]
+    finally:
+        with job["lock"]:
+            job["done"] = True
+
+
+def _serper_worker(job: dict, q: str, limit: int, source: str) -> None:
+    """Stream Serper (Google) results for a non-YouTube source. Instagram/X/TikTok/…
+    use a site: filter; "web" searches the whole index. Results are page links that
+    yt-dlp then downloads, so the same row shape as the YouTube worker is used.
+    One request returns up to 100 organic hits, which is plenty for a phone."""
+    if not serper_key():
+        with job["lock"]:
+            job["error"] = "serper-key-missing"
+            job["done"] = True
+        return
+    site = SEARCH_SOURCES.get(source, "")
+    query = (f"site:{site} {q}" if site else q)
+    try:
+        page = _serper_search(query, num=min(100, limit))
+        with job["lock"]:
+            for row in page:
+                if len(job["results"]) >= limit:
+                    break
+                row["site"] = row.get("site") or (site or "Web")
+                job["results"].append(row)
     except Exception as exc:  # noqa: BLE001
         with job["lock"]:
             if not job["results"]:
@@ -917,7 +1146,7 @@ def edit_media(file: str, p: dict) -> dict:
     if not ffmpeg_available():
         return {"error": "Montaj uchun ffmpeg kerak (holat: Sozlamalar→ffmpeg)"}
     stamp = int(time.time() * 1000) % 100000000
-    out = DOWNLOAD_DIR / f"{src.stem[:50]}_edit{stamp}.mp4"
+    out = DOWNLOAD_DIR / f"edit_{_edit_base(src.stem)}_mini{stamp}.mp4"
     vf: list[str] = []
     pre: list[str] = []
     try:
@@ -986,12 +1215,16 @@ def _translate_srt(text: str, target: str) -> str:
         except Exception:  # noqa: BLE001
             return line
     out_lines = []
+    budget = 400  # cap sequential network requests so a long SRT can't hammer the phone
     for ln in text.splitlines():
         s = ln.strip()
         if not s or s.isdigit() or "-->" in s:
             out_lines.append(ln)
-        else:
+        elif budget > 0:
+            budget -= 1
             out_lines.append(tr(ln))
+        else:
+            out_lines.append(ln)
     return "\n".join(out_lines)
 
 
@@ -1057,6 +1290,17 @@ def upload_file(file: str, dest: str) -> dict:
     if src is None:
         return {"error": "Fayl topilmadi"}
     cfg = upload_config()
+    # Bound peak RAM: a phone's Python heap is small, so refuse files that would
+    # OOM the app before we read them. (urllib buffers the whole body, so we must
+    # cap the size rather than stream.)
+    try:
+        size = src.stat().st_size
+    except OSError as exc:
+        return {"error": str(exc)[:120]}
+    if size > 200 * 1024 * 1024:
+        return {"error": "Fayl juda katta (>200 MB) — telefon xotirasiga sig'maydi"}
+    if dest == "telegram" and size > 49 * 1024 * 1024:
+        return {"error": "Telegram boti 50 MB dan katta faylni qabul qilmaydi"}
     try:
         data = src.read_bytes()
     except OSError as exc:
@@ -1209,6 +1453,10 @@ def convert_media(file: str, op: str, p: dict) -> dict:
                     "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast",
                     "-c:a", "aac", str(out)]
         elif op == "reverse":
+            rdur = media_duration(src)
+            if rdur <= 0 or rdur > FF_REVERSE_MAX_SECONDS:
+                return {"error": f"Teskari aylantirish uchun video ≤{FF_REVERSE_MAX_SECONDS}s "
+                                 "bo'lishi kerak (avval Kesish bilan qisqartiring)"}
             out = DOWNLOAD_DIR / f"{src.stem[:60]}_rev{stamp}.mp4"
             args = ["-y", "-i", str(src), "-vf", "reverse", "-af", "areverse",
                     "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(out)]
@@ -1332,9 +1580,15 @@ def list_files(ext_set: set[str], kind: str = "video") -> list[dict]:
     for entry in DOWNLOAD_DIR.iterdir():
         if not entry.is_file() or entry.name.startswith("."):
             continue
+        is_edit = entry.name.startswith("edit_")
         is_story = entry.name.startswith("hikoya_")
         ext = entry.suffix[1:].lower()
-        if kind == "stories":
+        if kind == "edited":
+            if not is_edit or ext not in (MEDIA_EXTENSIONS | AUDIO_EXTENSIONS | IMAGE_EXTENSIONS):
+                continue
+        elif is_edit:
+            continue  # edit-studio outputs live only in the "Tahrirlangan" tab
+        elif kind == "stories":
             if not is_story:
                 continue
         elif kind == "gif":
@@ -1541,6 +1795,14 @@ def app_manifest() -> dict:
 YTDLP_EXT = DATA / "ytdlp_ext"
 PYPI_JSON = "https://pypi.org/pypi/yt-dlp/json"
 
+# Make a previously-installed newer yt-dlp shadow the bundled copy on EVERY
+# launch, not only in the process where the update happened. update_engine()
+# inserts this at runtime, but that is lost on restart — so without this line the
+# app re-detected the old bundled version after relaunching and offered the same
+# "update" forever (and kept showing the stale version name).
+if (YTDLP_EXT / "yt_dlp").is_dir() and str(YTDLP_EXT) not in sys.path:
+    sys.path.insert(0, str(YTDLP_EXT))
+
 
 def engine_version() -> str:
     try:
@@ -1548,6 +1810,15 @@ def engine_version() -> str:
         return getattr(getattr(yt_dlp, "version", None), "__version__", "?")
     except Exception:  # noqa: BLE001
         return "?"
+
+
+def _ver_key(v: str) -> tuple:
+    """Normalise a yt-dlp date-version for comparison. PyPI reports '2026.12.6'
+    while the package itself uses '2026.12.06' — a naive string compare made the
+    app think an update was ALWAYS available, so the engine re-downloaded the same
+    wheel forever and kept showing the stale version name. Compare numerically."""
+    nums = re.findall(r"\d+", v or "")
+    return tuple(int(n) for n in nums) if nums else (-1,)
 
 
 def _pypi_latest() -> tuple[str, str]:
@@ -1575,6 +1846,9 @@ def update_engine() -> dict:
         latest, url = _pypi_latest()
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "from": cur, "error": "pypi: " + str(e)[:160]}
+    if cur and _ver_key(cur) == _ver_key(latest):
+        # Already on the newest engine — don't re-download the wheel every tap.
+        return {"ok": True, "from": cur, "to": cur, "latest": latest, "alreadyLatest": True}
     tmp = DATA / "ytdlp_new.whl"
     try:
         tmp.parent.mkdir(parents=True, exist_ok=True)
@@ -1623,7 +1897,7 @@ def engine_status() -> dict:
     except Exception:  # noqa: BLE001
         latest = ""
     return {"current": cur, "latest": latest,
-            "updateAvailable": bool(latest) and latest != cur,
+            "updateAvailable": bool(latest) and _ver_key(latest) != _ver_key(cur),
             "override": YTDLP_EXT.is_dir() and (YTDLP_EXT / "yt_dlp").is_dir()}
 
 
@@ -1778,6 +2052,19 @@ def tools_catalog() -> list:
     return out
 
 
+def _edit_base(stem: str) -> str:
+    """Short, stable base for edit outputs so chained names never grow too long.
+
+    Strips any previous edit_ prefix and edit suffixes (everything after the
+    first underscore) and keeps <=18 safe chars. This fixes the 'Error opening
+    output file' bug caused by demo_trim..._speed..._boomerang..._volume... chains.
+    """
+    s = stem[5:] if stem.startswith("edit_") else stem
+    s = s.split("_", 1)[0]
+    s = re.sub(r"[^\w\-]", "", s)[:18]
+    return s or "clip"
+
+
 def _run_tool(job: Job) -> None:
     tid = job.preset
     tool = TOOL_MAP.get(tid)
@@ -1790,7 +2077,7 @@ def _run_tool(job: Job) -> None:
         job.status = "error"; job.error = "Montaj uchun ffmpeg kerak"; return
     builder = tool[4]
     dur = media_duration(src)
-    if tid in ("reverse", "boomerang") and dur > FF_REVERSE_MAX_SECONDS:
+    if tid in ("reverse", "boomerang") and (dur <= 0 or dur > FF_REVERSE_MAX_SECONDS):
         job.status = "error"
         job.error = f"Teskari/bumerang uchun video ≤{FF_REVERSE_MAX_SECONDS}s bo'lsin (avval Kesish bilan qisqartiring)"
         return
@@ -1799,15 +2086,17 @@ def _run_tool(job: Job) -> None:
     except Exception as exc:  # noqa: BLE001
         job.status = "error"; job.error = str(exc)[:180]; return
     stamp = int(time.time() * 1000) % 100000000
-    out = DOWNLOAD_DIR / f"{src.stem[:44]}_{tid}{stamp}.{ext}"
-    tmp = DOWNLOAD_DIR / f".{src.stem[:44]}_{tid}{stamp}.part.{ext}"  # hidden until done
+    base = _edit_base(src.stem)
+    out = DOWNLOAD_DIR / f"edit_{base}_{tid}{stamp}.{ext}"
+    tmp = DOWNLOAD_DIR / f".edit_{base}_{tid}{stamp}.part.{ext}"  # hidden until done
     job.title = src.name
     job.status = "processing"; job.percent = 0.0
     cmd = [ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-y", "-threads", FF_THREADS,
            *in_opts, "-i", str(src), *out_opts, "-progress", "pipe:1", "-nostats", str(tmp)]
     with FF_LOCK:
         try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     text=True, bufsize=1, **_ff_popen_kwargs())
         except OSError as exc:
             job.status = "error"; job.error = str(exc)[:200]; return
@@ -1816,8 +2105,7 @@ def _run_tool(job: Job) -> None:
         try:
             for line in proc.stdout:  # type: ignore[union-attr]
                 if job.cancel_event.is_set():
-                    proc.kill(); tmp.unlink(missing_ok=True)
-                    job.status = "cancelled"; job.error = "Bekor qilindi"; return
+                    job.status = "cancelled"; job.error = "Bekor qilindi"; break
                 line = line.strip()
                 if line.startswith("out_time_us="):
                     try:
@@ -1829,15 +2117,33 @@ def _run_tool(job: Job) -> None:
                 elif "=" not in line and line:
                     errbuf.append(line)
                 if time.time() - start > FF_TIMEOUT:
-                    proc.kill(); tmp.unlink(missing_ok=True)
-                    job.status = "error"; job.error = "Vaqt tugadi (telefonni asrash uchun to'xtatildi)"; return
-            proc.wait(timeout=30)
+                    job.status = "error"
+                    job.error = "Vaqt tugadi (telefonni asrash uchun to'xtatildi)"; break
+            else:
+                proc.wait(timeout=30)
+                if proc.returncode != 0:
+                    job.status = "error"
+                    job.error = (" | ".join(errbuf[-2:]) or "ffmpeg xatosi")[:200]
         except (subprocess.TimeoutExpired, OSError) as exc:
-            proc.kill(); tmp.unlink(missing_ok=True)
-            job.status = "error"; job.error = str(exc)[:180]; return
-        if proc.returncode != 0:
+            job.status = "error"; job.error = str(exc)[:180]
+        finally:
+            # Always reap the child: a cancel/timeout must NOT leave a zombie ffmpeg
+            # holding the CPU on a low-spec phone, and the pipe must be closed.
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.stdout.close()  # type: ignore[union-attr]
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=10)
+            except Exception:  # noqa: BLE001
+                pass
             tmp.unlink(missing_ok=True)
-            job.status = "error"; job.error = (" | ".join(errbuf[-2:]) or "ffmpeg xatosi")[:200]; return
+    if job.status in {"cancelled", "error"}:
+        return
     if not tmp.is_file() or tmp.stat().st_size == 0:
         tmp.unlink(missing_ok=True)
         job.status = "error"; job.error = "Bo'sh natija"; return
@@ -1972,7 +2278,27 @@ class Handler(BaseHTTPRequestHandler):
                 q = str(body.get("q", "")).strip()
                 if not q:
                     return self._json({"error": "So'ro'v bo'sh"}, 400)
-                return self._json(_start_search(q, body.get("limit", 1000)))
+                source = str(body.get("source", "youtube")).strip().lower()
+                if source not in SEARCH_SOURCES:
+                    source = "youtube"
+                if source != "youtube" and not serper_key():
+                    return self._json({"ok": False, "error": "serper-key-missing",
+                                       "source": source}, 200)
+                return self._json(_start_search(q, body.get("limit", 1700), source))
+            if path == "/api/serper":
+                key = str(body.get("key", "")).strip()
+                try:
+                    DATA.mkdir(parents=True, exist_ok=True)
+                    if key:
+                        SERPER_KEY_FILE.write_text(key, encoding="utf-8")
+                    else:
+                        try:
+                            SERPER_KEY_FILE.unlink()
+                        except OSError:
+                            pass
+                    return self._json({"ok": True, "set": bool(key)})
+                except OSError as e:
+                    return self._json({"ok": False, "error": str(e)[:120]}, 500)
             if path == "/api/formats":
                 url = str(body.get("url", "")).strip()
                 if not is_public_http_url(url):
@@ -1996,17 +2322,6 @@ class Handler(BaseHTTPRequestHandler):
                 if not file or not op:
                     return self._json({"error": "file/op kerak"}, 400)
                 return self._json(convert_media(file, op, body.get("params") or {}))
-            if path == "/api/edit":
-                file = str(body.get("file", "")).strip()
-                if not file:
-                    return self._json({"error": "file kerak"}, 400)
-                return self._json(edit_media(file, body.get("params") or {}))
-            if path == "/api/tool":
-                file = str(body.get("file", "")).strip()
-                tool = str(body.get("tool", "")).strip().lower()
-                if not file or not tool:
-                    return self._json({"error": "file va tool kerak"}, 400)
-                return self._json(_start_tool_job(file, tool, body.get("params") or {}))
             if path == "/api/upload":
                 file = str(body.get("file", "")).strip()
                 dest = str(body.get("dest", "telegram")).strip().lower()
@@ -2163,8 +2478,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(app_manifest())
         if path == "/api/engine":
             return self._json(engine_status())
-        if path == "/api/tools":
-            return self._json({"tools": tools_catalog()})
         if path == "/api/ffmpeg":
             ffmpeg_available()  # populate _FF_INFO
             return self._json({"available": _FF_OK,
@@ -2192,15 +2505,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"lines": lines})
         if path == "/api/auth":
             ck = DATA / "cookies.txt"
-            n = 0
-            if ck.exists():
-                try:
-                    n = sum(1 for ln in ck.read_text(encoding="utf-8", errors="replace")
-                            .splitlines() if ln.strip() and not ln.startswith("#")
-                            and "sessionid" in ln)
-                except OSError:
-                    n = 0
-            return self._json({"loggedIn": ck.exists(), "session": n > 0})
+            return self._json({"loggedIn": ck.exists(), "session": _ig_has_session(ck)})
+        if path == "/api/serper":
+            k = serper_key()
+            return self._json({"set": bool(k), "tail": k[-4:] if len(k) >= 4 else ("*" if k else "")})
         if path == "/api/search/results":
             qs = parse_qs(urlsplit(self.path).query)
             sid = qs.get("id", [""])[0]
@@ -2230,8 +2538,15 @@ class Handler(BaseHTTPRequestHandler):
             kind = parse_qs(urlsplit(self.path).query).get("kind", ["video"])[0]
             exts = {"audio": AUDIO_EXTENSIONS, "photos": IMAGE_EXTENSIONS,
                     "stories": IMAGE_EXTENSIONS | MEDIA_EXTENSIONS,
+                    "edited": MEDIA_EXTENSIONS | AUDIO_EXTENSIONS | IMAGE_EXTENSIONS,
                     "gif": {"gif"}}.get(kind, MEDIA_EXTENSIONS)
             return self._json({"files": list_files(exts, kind), "dir": str(DOWNLOAD_DIR)})
+        if path == "/api/domains":
+            qs = parse_qs(urlsplit(self.path).query)
+            probe = (qs.get("url", [""])[0] or "").strip()
+            if probe:
+                return self._json({"supported": url_supported(probe), "exact": True})
+            return self._json({"hosts": sorted(supported_hosts())})
         if path == "/api/thumb":
             name = parse_qs(urlsplit(self.path).query).get("file", [""])[0]
             res = thumb_bytes(name)
@@ -2383,6 +2698,8 @@ def lan_ip() -> str:
 
 class Server(ThreadingHTTPServer):
     request_queue_size = 64  # default 5 drops bursts of shell files + polls
+    daemon_threads = True    # a handler stuck in ffmpeg must NOT block shutdown
+    allow_reuse_address = True
 
     def handle_error(self, request, client_address):
         # A phone closing a stream mid-transfer (seek / dl cancel) is normal;

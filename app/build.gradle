@@ -11,8 +11,8 @@ android {
         applicationId "com.reel.mobile"
         minSdk 24
         targetSdk 34
-        versionCode 20051
-        versionName "4.39"
+        versionCode 20071
+        versionName "4.45.5"
         // NOTE: no abiFilters here. abiFilters is a Set, so any list in
         // defaultConfig would ADD to each flavour's list and make every APK carry
         // both interpreters. Each flavour defines its own single ABI below.
@@ -43,7 +43,7 @@ android {
     }
 
     // Shared signing key with the thin shell build (same alias + password), so the
-    // on-device APK upgrades an existing Reel install in place — no uninstall.
+    // on-device APK upgrades an existing Reel install in place вЂ” no uninstall.
     signingConfigs {
         reel {
             storeFile file('../keystore/reel-mobile.keystore')

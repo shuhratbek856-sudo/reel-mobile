@@ -98,25 +98,33 @@ public class ShareOverlayService extends Service {
         bg.setStroke(dp(2), Color.parseColor("#3b3d4a"));
         root.setBackground(bg);
         root.setPadding(dp(20), dp(16), dp(20), dp(18));
+        root.setElevation(dp(14));
 
         // header (drag handle)
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        View dot = new View(this);
-        GradientDrawable dd = new GradientDrawable();
-        dd.setColor(Color.parseColor("#ececf1"));
-        dd.setShape(GradientDrawable.RECTANGLE);
-        dd.setCornerRadius(dp(5));
-        dot.setBackground(dd);
-        head.addView(dot, new LinearLayout.LayoutParams(dp(16), dp(16)));
+        TextView mark = new TextView(this);
+        mark.setText("R");
+        mark.setTextColor(Color.WHITE);
+        mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        mark.setTypeface(null, android.graphics.Typeface.BOLD);
+        mark.setGravity(Gravity.CENTER);
+        GradientDrawable markBg = new GradientDrawable(
+                GradientDrawable.Orientation.BL_TR,
+                new int[]{Color.parseColor("#ff4d6d"), Color.parseColor("#ff8a5b")});
+        markBg.setCornerRadius(dp(11));
+        mark.setBackground(markBg);
+        head.addView(mark, new LinearLayout.LayoutParams(dp(32), dp(32)));
         TextView title = new TextView(this);
-        title.setText("  Reel — yuklab olish");
+        title.setText("Reel — yuklab olish");
         title.setTextColor(Color.parseColor("#f5f5f8"));
         title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
-        head.addView(title, new LinearLayout.LayoutParams(
-                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        tl.leftMargin = dp(10);
+        head.addView(title, tl);
         Button x = pillButton("✕", Color.parseColor("#2b2d38"), Color.parseColor("#a2a3b1"));
         x.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { stopSelf(); } });
@@ -227,7 +235,10 @@ public class ShareOverlayService extends Service {
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                 PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        lp.y = dp(48);
+        int sbh = 0;
+        int sbid = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        if (sbid > 0) sbh = getResources().getDimensionPixelSize(sbid);
+        lp.y = sbh + dp(12);
         lp.width = Math.min(dp(420), Math.max(dp(300),
                 getResources().getDisplayMetrics().widthPixels - dp(28)));
 
@@ -517,7 +528,7 @@ public class ShareOverlayService extends Service {
             track.setStyle(Paint.Style.STROKE); track.setStrokeWidth(dp(c, 10));
             track.setColor(Color.parseColor("#2b2d38"));
             arc.setStyle(Paint.Style.STROKE); arc.setStrokeWidth(dp(c, 10));
-            arc.setStrokeCap(Paint.Cap.ROUND); arc.setColor(Color.parseColor("#ececf1"));
+            arc.setStrokeCap(Paint.Cap.ROUND); arc.setColor(Color.parseColor("#ff4d6d"));
             text.setColor(Color.parseColor("#f5f5f8")); text.setTextAlign(Paint.Align.CENTER);
             text.setTextSize(sp(c, 30)); text.setFakeBoldText(true);
         }

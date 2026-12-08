@@ -1,9 +1,9 @@
-/* Reel Mobile SW — per-URL precache (never all-or-nothing), network-first,
+/* Reel Mobile SW вЂ” per-URL precache (never all-or-nothing), network-first,
    /api and /media always live. Works only in secure contexts; over LAN http
    the browser never registers this file at all (see README). */
 "use strict";
-const VERSION = "reel-mobile-v67";
-const SHELL = ["/", "/index.html", "/share", "/styles.css", "/app.js", "/manifest.webmanifest", "/brand-glyph-24.svg", "/icon-512.png", "/icon-192.png"];
+const VERSION = "reel-mobile-v82";
+const SHELL = ["/", "/index.html", "/share", "/styles.css", "/app.js", "/manifest.webmanifest", "/brand-glyph-24.png", "/brand-ribbon.png", "/icon-512.png", "/icon-192.png", "/icon-maskable-512.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(

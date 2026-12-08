@@ -48,7 +48,33 @@ def start(files_dir, native_lib_dir, download_dir, web_dir, port):
     os.environ["REEL_LOCAL"] = "1"
     os.environ["REEL_BIND"] = "127.0.0.1"
     os.environ["REEL_MOBILE_PORT"] = str(port)
-    os.environ.setdefault("SSL_CERT_FILE", "")
+
+    # yt-dlp shells out to ffmpeg/ffprobe by NAME; they live in ffbin/, so ffbin
+    # must be on PATH or the merge/thumbnail post-processor step fails silently.
+    path = os.environ.get("PATH", "")
+    for p in (ffbin, native_lib_dir):
+        if p and p not in path.split(os.pathsep):
+            path = p + os.pathsep + path
+    os.environ["PATH"] = path
+
+    # Android gives the app no writable HOME/temp; ffmpeg and yt-dlp's merge step
+    # write scratch files, so point them inside our own data dir.
+    tmpdir = os.path.join(files_dir, "tmp")
+    os.makedirs(tmpdir, exist_ok=True)
+    os.environ["TMPDIR"] = tmpdir
+    os.environ["TEMP"] = tmpdir
+    os.environ["TMP"] = tmpdir
+    os.environ.setdefault("HOME", files_dir)
+    os.environ.setdefault("XDG_CACHE_HOME", os.path.join(files_dir, "cache"))
+
+    # An EMPTY SSL_CERT_FILE makes requests/ssl use no CA bundle at all and break
+    # TLS verification on every download. Only honour it when a real path is given;
+    # otherwise let Chaquopy's certifi provide the default bundle.
+    cert = os.environ.get("SSL_CERT_FILE", "").strip()
+    if cert:
+        os.environ["SSL_CERT_FILE"] = cert
+    else:
+        os.environ.pop("SSL_CERT_FILE", None)
 
     # videodl sits next to this file on sys.path; make that explicit so the import
     # works no matter how Chaquopy laid out its own site-packages.

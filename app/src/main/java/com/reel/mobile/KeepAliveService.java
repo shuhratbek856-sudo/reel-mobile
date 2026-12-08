@@ -24,10 +24,12 @@ import java.util.Set;
 import androidx.core.app.NotificationCompat;
 
 /**
- * Foreground service that keeps the process (and its embedded download server)
- * alive while a download runs, so Android's doze/background limits cannot kill it
- * mid-file. It also owns the "Reel yuklanmoqda" notification. Started from the
- * web layer when a job becomes active and stopped once the queue empties.
+ * Persistent foreground service that keeps the process — and therefore the
+ * embedded Python download server — ALIVE while the app is in the background,
+ * so reopening Reel is instant instead of paying the ~15-25 s Chaquopy cold-start
+ * every time. It also owns the "Reel yuklanmoqda" progress notification and posts
+ * a "done" notification even when the UI is closed. Started from MainActivity on
+ * launch; runs until the app is force-stopped or the phone reboots.
  */
 public final class KeepAliveService extends Service {
     public static final String CHANNEL = "reel_download";
@@ -57,7 +59,9 @@ public final class KeepAliveService extends Service {
                     }
                 }
             } catch (Exception ignored) { /* server not ready yet */ }
-            if (activeCount > 0) poll.postDelayed(this, 3000);
+            // Always keep polling while the service lives, so finished downloads are
+            // announced even when the UI is closed, and the process stays warm.
+            poll.postDelayed(this, activeCount > 0 ? 3000 : 8000);
         }
     };
 
@@ -70,7 +74,27 @@ public final class KeepAliveService extends Service {
 
     public static void end(Context c) {
         activeCount = Math.max(0, activeCount - 1);
-        if (activeCount == 0) c.stopService(new Intent(c, KeepAliveService.class));
+        // Do NOT stop the service on idle: staying alive is the whole point (keeps
+        // the download server warm). The ongoing notification reverts to "ready".
+        if (activeCount == 0) ready(c);
+    }
+
+    /** Start (or keep) the persistent service. Safe to call every launch. */
+    public static void keepAlive(Context c) {
+        Intent i = new Intent(c, KeepAliveService.class);
+        if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
+        else c.startService(i);
+    }
+
+    private static void ready(Context c) {
+        NotificationManager nm = (NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+        Notification n = new NotificationCompat.Builder(c, CHANNEL)
+                .setContentTitle("Reel")
+                .setContentText("Tayyor — bosib oching")
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setOngoing(true)
+                .build();
+        try { nm.notify(NOTIF_ID, n); } catch (Exception ignored) {}
     }
 
     /** Update the ongoing notification text/progress from the web layer. */
@@ -95,8 +119,8 @@ public final class KeepAliveService extends Service {
         }
         Notification n = new NotificationCompat.Builder(this, CHANNEL)
                 .setContentTitle("Reel")
-                .setContentText("Yuklash ketmoqda…")
-                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentText("Tayyor — bosib oching")
+                .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setOngoing(true)
                 .build();
         startForeground(NOTIF_ID, n);
@@ -118,7 +142,7 @@ public final class KeepAliveService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        return START_NOT_STICKY;
+        return START_STICKY;
     }
 
     @Override public void onDestroy() {

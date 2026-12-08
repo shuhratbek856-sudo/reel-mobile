@@ -2,11 +2,15 @@ package com.reel.mobile;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.DownloadManager;
+import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
@@ -14,7 +18,11 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.DownloadListener;
+import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -26,7 +34,16 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 
 /**
@@ -51,6 +68,12 @@ public class BrowserActivity extends Activity {
     private final Set<String> found = new LinkedHashSet<>();
     private final Handler main = new Handler(Looper.getMainLooper());
     private int serverPort = 8787;
+    private boolean desktopUa = false;
+    private TextView uaToggle;
+    private static final String UA_MOBILE = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
+            + "(KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36";
+    private static final String UA_DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            + "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override protected void onCreate(Bundle b) {
@@ -79,6 +102,13 @@ public class BrowserActivity extends Activity {
         urlBar.setPadding(dp(16), 0, dp(16), 0);
         bar.addView(urlBar, new LinearLayout.LayoutParams(0, dp(40), 1f));
 
+        uaToggle = pill("Mobil", MUT, TXT, dp(40));
+        uaToggle.setOnClickListener(v -> toggleUa());
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(40));
+        ulp.leftMargin = dp(8);
+        bar.addView(uaToggle, ulp);
+
         TextView go = pill("Borish", ACC, ONACC, dp(40));
         go.setOnClickListener(v -> navigate(urlBar.getText().toString()));
         LinearLayout.LayoutParams glp = new LinearLayout.LayoutParams(
@@ -94,9 +124,17 @@ public class BrowserActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setLoadWithOverviewMode(true);
         s.setUseWideViewPort(true);
-        s.setUserAgentString("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
-                + "(KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36");
+        s.setUserAgentString(UA_MOBILE);
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(web, true);
         web.setWebChromeClient(new WebChromeClient());
+        web.setDownloadListener(new DownloadListener() {
+            @Override public void onDownloadStart(String url, String userAgent,
+                    String contentDisposition, String mimeType, long contentLength) {
+                downloadViaManager(url, userAgent, contentDisposition, mimeType, contentLength);
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override public void onLoadResource(WebView view, String url) { addMedia(url); }
             @Override public WebResourceResponse shouldInterceptRequest(WebView view,
@@ -107,9 +145,15 @@ public class BrowserActivity extends Activity {
             @Override public void onPageFinished(WebView view, String url) {
                 main.post(BrowserActivity.this::renderFound);
             }
+            @Override public void onReceivedError(WebView view, WebResourceRequest req,
+                    WebResourceError err) {
+                if (req.isForMainFrame()) toast("Sahifa yuklanmadi: " + err.getDescription());
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 String u = req.getUrl().toString();
-                if (u.startsWith("http")) { view.loadUrl(u); return true; }
+                if (u.startsWith("http")) return false;          // let the WebView load it normally
+                try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); }
+                catch (Exception ignored) { }                     // tel:/mailto:/intent: -> external or swallow
                 return true;
             }
         });
@@ -128,7 +172,7 @@ public class BrowserActivity extends Activity {
             String page = web.getUrl();
             if (page == null || !page.startsWith("http")) { toast("Avval bir sahifa oching"); return; }
             toast("Sahifa yuklashga berilmoqda…");
-            fire("/api/download", "{\"url\":\"" + esc(page) + "\",\"preset\":\"best\",\"opts\":{}}");
+            resolveAndGrab(page);
         });
         drawer.addView(grab, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(46)));
@@ -172,16 +216,42 @@ public class BrowserActivity extends Activity {
         navigate(first != null && !first.isEmpty() ? first : "https://www.youtube.com");
     }
 
+    @Override public void onBackPressed() {
+        if (web != null && web.canGoBack()) web.goBack();
+        else super.onBackPressed();
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        if (web != null) web.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (web != null) web.onResume();
+    }
+
+    @Override protected void onDestroy() {
+        if (web != null) {
+            web.stopLoading();
+            ((ViewGroup) web.getParent()).removeView(web);
+            web.destroy();
+            web = null;
+        }
+        main.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+
     private void addMedia(String url) {
         if (url == null) return;
         String u = url.toLowerCase();
         // only direct downloadable files; skip DASH single streams (they break without merge)
         boolean hit = u.matches(".*\\.(mp4|webm|mkv|m4v|mov|mp3|m4a|aac|flac|ogg|opus|wav)([?#].*)?$")
                 || u.contains(".m3u8") || u.contains(".mpd");
-        if (hit && !found.contains(url)) {
-            found.add(url);
-            main.post(this::renderFound);
-        }
+        if (!hit) return;
+        boolean added;
+        synchronized (found) { added = found.add(url); }   // shouldInterceptRequest runs off the UI thread
+        if (added) main.post(this::renderFound);
     }
 
     private void navigate(String raw) {
@@ -200,7 +270,9 @@ public class BrowserActivity extends Activity {
                 + (mediaWrap.getVisibility() == View.VISIBLE ? "yashirish" : "ko'rish"));
         list.removeAllViews();
         int i = 0;
-        for (final String url : found) {
+        List<String> snapshot;
+        synchronized (found) { snapshot = new ArrayList<>(found); }
+        for (final String url : snapshot) {
             i++;
             final int idx = i;
             TextView row = new TextView(this);
@@ -228,8 +300,12 @@ public class BrowserActivity extends Activity {
                 int code = c.getResponseCode();
                 java.io.InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
                 java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
-                byte[] buf = new byte[4096]; int n;
-                while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+                if (in != null) {                       // 204/304 -> getInputStream may be null
+                    byte[] buf = new byte[4096]; int n;
+                    while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+                    in.close();
+                }
+                c.disconnect();
                 final String resp = o.toString("UTF-8");
                 final String msg = (code == 409) ? "● Allaqachon navbatda"
                         : resp.contains("jobId") ? "✓ Yuklash boshlandi — ilovani oching"
@@ -239,6 +315,125 @@ public class BrowserActivity extends Activity {
                 main.post(() -> toast("✕ Ilovani ochib qayta urinib ko'ring"));
             }
         }).start();
+    }
+
+    private void toggleUa() {
+        desktopUa = !desktopUa;
+        web.getSettings().setUserAgentString(desktopUa ? UA_DESKTOP : UA_MOBILE);
+        uaToggle.setText(desktopUa ? "Desktop" : "Mobil");
+        web.reload();
+    }
+
+    /** Resolve the real watch URL (canonical/og:url) then hand it to the engine. */
+    private void resolveAndGrab(final String fallback) {
+        final String js = "(function(){try{"
+                + "var c=document.querySelector('link[rel=\"canonical\"]');"
+                + "if(c&&c.href&&c.href.indexOf('http')===0)return c.href;"
+                + "var o=document.querySelector('meta[property=\"og:url\"]');"
+                + "if(o&&o.content&&o.content.indexOf('http')===0)return o.content;"
+                + "return location.href;}catch(e){return location.href;}})()";
+        web.evaluateJavascript(js, value -> {
+            String canon = unquote(value);
+            if (canon == null || !canon.startsWith("http")) canon = fallback;
+            downloadPage(canon);
+        });
+    }
+
+    /** Export this page's WebView cookies into cookies.txt (merge, keep other domains),
+     *  then POST /api/download. Cookie read is on UI thread; file IO on a worker. */
+    private void downloadPage(final String url) {
+        final String host = Uri.parse(url).getHost();
+        final String cookie = (host == null) ? null : CookieManager.getInstance().getCookie(url);
+        // Export cookies FIRST so the engine sees them for this very request.
+        if (host != null && cookie != null && !cookie.isEmpty()) {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try { exportCookies(host, cookie); } catch (Exception ignored) { }
+                }
+            }, "reel-cookies").start();
+        }
+        // give the writer a moment, then fire the download
+        main.postDelayed(new Runnable() {
+            @Override public void run() {
+                fire("/api/download", "{\"url\":\"" + esc(url) + "\",\"preset\":\"best\",\"opts\":{}}");
+            }
+        }, 250);
+    }
+
+    /** Merge Netscape cookies for `host` into <files>/reel/cookies.txt without
+     *  clobbering other domains (e.g. the Instagram login session). */
+    private void exportCookies(String host, String cookieHeader) throws Exception {
+        File out = new File(new File(getFilesDir(), "reel"), "cookies.txt");
+        out.getParentFile().mkdirs();
+        List<String> keep = new ArrayList<>();
+        if (out.isFile()) {
+            BufferedReader br = new BufferedReader(
+                    new InputStreamReader(new FileInputStream(out), "UTF-8"));
+            try {
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (line.startsWith("#") || line.trim().isEmpty()) continue;
+                    String[] f = line.split("\t");
+                    if (f.length < 7) continue;
+                    String d = f[0];
+                    if (d.equals(host) || d.equals("." + host) || d.endsWith("." + host)) continue;
+                    keep.add(line);
+                }
+            } finally { br.close(); }
+        }
+        CookieManager.getInstance().flush();
+        Writer w = new OutputStreamWriter(new FileOutputStream(out), "UTF-8");
+        try {
+            w.write("# Netscape HTTP Cookie File\n# Reel Mobile - browser session\n");
+            for (String k : keep) w.write(k + "\n");
+            String dom = host.startsWith("www.") ? host.substring(4) : host;
+            for (String part : cookieHeader.split(";")) {
+                String kv = part.trim();
+                if (kv.isEmpty()) continue;
+                int eq = kv.indexOf('=');
+                if (eq <= 0) continue;
+                w.write("." + dom + "\tTRUE\t/\tTRUE\t2147483647\t"
+                        + kv.substring(0, eq) + "\t" + kv.substring(eq + 1) + "\n");
+            }
+        } finally { w.close(); }
+    }
+
+    /** Direct file link -> system DownloadManager, carrying Referer + Cookie + UA. */
+    private void downloadViaManager(String url, String userAgent, String contentDisposition,
+            String mimeType, long contentLength) {
+        if (url == null || url.isEmpty()) return;
+        try {
+            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+            String ua = (userAgent != null && !userAgent.isEmpty())
+                    ? userAgent : web.getSettings().getUserAgentString();
+            r.addRequestHeader("User-Agent", ua);
+            String ref = web.getUrl();
+            if (ref != null && ref.startsWith("http")) r.addRequestHeader("Referer", ref);
+            String ck = CookieManager.getInstance().getCookie(url);
+            if (ck != null && !ck.isEmpty()) r.addRequestHeader("Cookie", ck);
+            if (mimeType != null && !mimeType.isEmpty()) r.setMimeType(mimeType);
+            String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
+            r.setTitle(name);
+            r.setDescription("Reel");
+            r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
+            dm.enqueue(r);
+            toast("Yuklash boshlandi: " + name);
+        } catch (Exception ex) {
+            toast("Yuklab bo'lmadi: " + ex.getMessage());
+        }
+    }
+
+    /** evaluateJavascript returns a JSON-encoded string ("..." with quotes/escapes). */
+    private static String unquote(String v) {
+        if (v == null || v.equals("null")) return null;
+        if (v.length() >= 2 && v.charAt(0) == '"' && v.charAt(v.length() - 1) == '"') {
+            v = v.substring(1, v.length() - 1)
+                 .replace("\\\"", "\"").replace("\\\\", "\\")
+                 .replace("\\/", "/").replace("\\n", "").replace("\\r", "");
+        }
+        return v.trim();
     }
 
     private void toast(String m) { Toast.makeText(this, m, Toast.LENGTH_LONG).show(); }

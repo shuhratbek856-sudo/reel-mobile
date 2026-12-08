@@ -21,6 +21,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Process;
+import android.os.SystemClock;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Log;
@@ -34,6 +36,7 @@ import android.webkit.URLUtil;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -42,6 +45,7 @@ import android.webkit.MimeTypeMap;
 import androidx.core.content.FileProvider;
 import androidx.core.app.NotificationCompat;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -52,6 +56,7 @@ import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -64,19 +69,19 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * Reel Mobile — fully on-device build.
+ * Reel Mobile РІР‚вЂќ fully on-device build.
  *
  * Unlike the thin LAN shell, this APK carries the whole product: the UI, the
  * Python engine and ffmpeg. The same server.py that runs on the PC runs here in
  * a thread, listening on 127.0.0.1, and the WebView loads that address. So the
- * front-end, the API and every rule stay identical between the two builds — only
+ * front-end, the API and every rule stay identical between the two builds РІР‚вЂќ only
  * the machine executing the download changes, and it is now the phone.
  *
  * Three Android facts shape the startup code below:
  *
  *   1. An app may not exec() a binary from its own data directory (W^X, enforced
- *      since Android 10). Only nativeLibraryDir — where the system unpacks
- *      jniLibs/ entries — is both on disk and executable. So ffmpeg ships as
+ *      since Android 10). Only nativeLibraryDir РІР‚вЂќ where the system unpacks
+ *      jniLibs/ entries РІР‚вЂќ is both on disk and executable. So ffmpeg ships as
  *      jniLibs/<abi>/libreelffmpeg.so and is reached through a symlink.
  *
  *   2. yt-dlp looks for a file literally named "ffmpeg" inside ffmpeg_location,
@@ -94,6 +99,9 @@ public class MainActivity extends Activity {
     private static final String KEY_REPO = "repo";
     private static final String KEY_UPDATE_AUTO = "update_auto";
     private static final String KEY_MINI = "mini_on";
+    private static final String KEY_UPDATE_LATER = "update_later_until";
+    private static final String KEY_UPDATE_LATER_VERSION = "update_later_version";
+    private volatile int pendingUpdateCode = 0;
     /* Auto-update source when the user has not set one. The A-variant has no PC
        server, so GitHub releases is its only channel; pointing it here means the
        very first install already self-updates on every later build. */
@@ -117,6 +125,25 @@ public class MainActivity extends Activity {
     private volatile String updateVersion = "";
     private volatile String updateError = "";
     private volatile boolean serverReady = false;
+    private volatile boolean notifChannelReady = false;
+    // Extracted UI directory; shouldInterceptRequest serves static assets from here
+    // so the front-end paints instantly while the Python engine is still booting.
+    private volatile File webDir;
+    private volatile boolean uiLoaded = false;
+    // ---- cold-start diagnostics (v4.45.2): measure where the launch freeze is.
+    // Process.getStartUptimeMillis() is the true process birth; these are elapsed
+    // uptime stamps of the first real UI paint and of the server answering /api.
+    private volatile long tUiPaint = 0;
+    private volatile long tRendered = 0;
+    private volatile long tServerReady = 0;
+    private volatile long tCreate = 0;
+    private volatile boolean bootInfoShown = false;
+    // After an update we must drop any Service Worker left by the previous build
+    // (a stale worker is the usual reason the app opens frozen/blank). We do it by
+    // evaluating an unregister script once, then reloading — WITHOUT wiping
+    // localStorage, so theme / repo / Serper key survive the update.
+    private volatile boolean needPurgeSW = false;
+    private static final int REQ_IG_LOGIN = 71;
     private FrameLayout rootView;
     private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
 
@@ -178,6 +205,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        tCreate = SystemClock.uptimeMillis();
 
         FrameLayout root = new FrameLayout(this);
         rootView = root;
@@ -192,17 +220,24 @@ public class MainActivity extends Activity {
         root.addView(web, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        /* The engine unpacks ~92 MB of libraries on first launch. Without a
-           screen of its own the app would just look like a blank page. */
+        /* Entry is spinner-free by design: the WebView underneath paints the
+           UI straight from disk (shouldInterceptRequest) with NO waiting for
+           Python/ffmpeg — those boot lazily on the first download action via
+           ReelBridge.wake(). So this panel starts GONE (never VISIBLE, and
+           there is no ProgressBar in it at all); only showBootFailure()
+           shows it, with a plain retry text, if the UI itself fails to load.
+           Previously this panel started VISIBLE with a stock spinner and a
+           serverReady race could leave it spinning forever on re-entry. */
         bootPanel = new FrameLayout(this);
         bootPanel.setBackgroundColor(bootBg);
+        bootPanel.setVisibility(View.GONE);
         bootText = new TextView(this);
-        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        blp.gravity = Gravity.CENTER;
         bootText.setGravity(Gravity.CENTER);
         bootText.setTextSize(14f);
         bootText.setLineSpacing(0f, 1.35f);
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        blp.gravity = Gravity.CENTER;
         bootPanel.addView(bootText, blp);
         root.addView(bootPanel, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -215,6 +250,30 @@ public class MainActivity extends Activity {
         s.setTextZoom(100);
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
+        // Flag the on-device build to the web layer via the User-Agent so the page can
+        // enable low-power rendering (disable the backdrop-filter blur + blob animation)
+        // BEFORE first paint. Those GPU effects can't composite on low-end Androids and
+        // are the real cause of the "opens to a blank screen with a spinner".
+        try { s.setUserAgentString(s.getUserAgentString() + " ReelApp"); } catch (Throwable ignored) {}
+
+        /* Update self-heal: when the app version changed, drop any WebView HTTP
+           cache and Service Worker left behind by the previous build. A stale
+           worker can serve a mismatched bundle (old app.js + new index.html, or a
+           dead API cache) after an over-the-air update, which the user experiences
+           as "the app is completely dead РІР‚вЂќ nothing responds". localStorage (theme,
+           settings, onboarding-seen) is intentionally preserved. */
+        try {
+            String prevWebVer = prefs().getString("web_ver", "");
+            if (!BuildConfig.VERSION_NAME.equals(prevWebVer)) {
+                web.clearCache(true);
+                web.clearFormData();
+                CookieManager cm = CookieManager.getInstance();
+                cm.removeAllCookies(null);
+                cm.flush();
+                needPurgeSW = true;   // unregister stale worker + reload, see onPageFinished
+                prefs().edit().putString("web_ver", BuildConfig.VERSION_NAME).apply();
+            }
+        } catch (Throwable ignored) { /* best-effort; never block startup */ }
 
         web.addJavascriptInterface(new Bridge(), "ReelBridge");
         web.setDownloadListener(new DownloadListener() {
@@ -230,18 +289,90 @@ public class MainActivity extends Activity {
                 return handleNavigation(request.getUrl().toString());
             }
 
+            /* Serve the front-end straight from the extracted web/ dir so the UI
+               paints within a second of launch, while the Python engine (Chaquopy
+               bootstrap + ffmpeg libs) is still warming up in the background. Only
+               the local origin's STATIC paths are intercepted; /api and /media are
+               left to reach the live server (they fail fast until it is up, and the
+               front-end retries). Without an active Service Worker this is what makes
+               the first ~10s interactive instead of a frozen boot panel. */
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                try {
+                    File dir = webDir;
+                    if (dir == null || !request.getMethod().equals("GET")) return null;
+                    String url = request.getUrl().toString();
+                    if (!url.startsWith("http://" + LOCAL + "/") && !url.equals("http://" + LOCAL)) return null;
+                    String path = request.getUrl().getPath();
+                    if (path == null || path.isEmpty()) path = "/";
+                    if (path.startsWith("/api/") || path.startsWith("/media/")) return null;
+                    File f;
+                    if (path.equals("/") || path.equals("/share") || !path.contains(".")) {
+                        f = new File(dir, "index.html");
+                    } else {
+                        File cand = new File(dir, path.substring(1));
+                        String canon = cand.getCanonicalPath();
+                        String root = dir.getCanonicalPath();
+                        f = canon.startsWith(root + File.separator) ? cand : new File(dir, "index.html");
+                    }
+                    if (!f.isFile()) return null;
+                    String mime = mimeFor(f.getName());
+                    boolean text = mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json");
+                    WebResourceResponse resp = new WebResourceResponse(mime, text ? "UTF-8" : null, new FileInputStream(f));
+                    resp.setStatusCodeAndReasonPhrase(200, "OK");
+                    return resp;
+                } catch (Exception e) {
+                    return null;
+                }
+            }
+
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (!request.isForMainFrame()) return;
                 /* The server is a thread inside this very process, so a failed
-                   load means the engine did not come up — say so, and offer a retry
+                   load means the engine did not come up РІР‚вЂќ say so, and offer a retry
                    rather than Chrome's dead error page. */
                 showBootFailure();
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                // re-apply the inset vars now that the document exists
+                /* One-time post-update cleanup: unregister any Service Worker left by
+                   the previous build and delete its caches, then reload so the fresh,
+                   correct front-end is served straight from disk. localStorage is kept. */
+                if (needPurgeSW) {
+                    needPurgeSW = false;
+                    view.evaluateJavascript(
+                        "(function(){try{"
+                        + "if('serviceWorker' in navigator){navigator.serviceWorker.getRegistrations().then(function(rs){for(var i=0;i<rs.length;i++){try{rs[i].unregister();}catch(e){}}});}"
+                        + "if(window.caches){caches.keys().then(function(ks){for(var j=0;j<ks.length;j++){try{caches.delete(ks[j]);}catch(e){}}});}"
+                        + "}catch(e){}})();", null);
+                    final WebView v = view;
+                    v.postDelayed(new Runnable() {
+                        @Override public void run() { v.reload(); }
+                    }, 350);
+                    return;
+                }
+                // The front-end has painted: drop the failure panel if it is up.
+                // UNCONDITIONAL on serverReady — the engine is lazy (cold start)
+                // or already warm (KeepAlive), and either way the flag must
+                // never keep this panel covering the loaded UI. (The old
+                // "!serverReady" gate deadlocked exactly that warm re-entry:
+                // ping() flipped serverReady before onPageFinished, so nobody
+                // ever hid the panel and its spinner spun forever.)
+                if (bootPanel != null && bootPanel.getVisibility() == View.VISIBLE) {
+                    bootPanel.setVisibility(View.GONE);
+                }
+                // Cold-start diagnostics: record the first real paint and report the
+                // breakdown once shortly after, so we can see if the freeze is before
+                // the UI (process/WebView) or waiting on the server.
+                if (tUiPaint == 0) {
+                    tUiPaint = SystemClock.uptimeMillis();
+                    final WebView vw = view;
+                    vw.postDelayed(new Runnable() {
+                        @Override public void run() { reportBoot(); }
+                    }, 1600);
+                }
                 view.post(new Runnable() {
                     @Override public void run() { pushInsets(); }
                 });
@@ -277,6 +408,10 @@ public class MainActivity extends Activity {
         handleIntent(getIntent());   // cold start from a home-screen shortcut
 
         startBoot();
+        // Keep the process + embedded server warm in the background so reopening the
+        // app is instant (no ~15 s Chaquopy re-boot). Needs the notification permission
+        // on Android 13+; without it the service still runs, just without a visible note.
+        try { KeepAliveService.keepAlive(this); } catch (Throwable ignored) {}
     }
 
     // ---- boot --------------------------------------------------------------
@@ -310,6 +445,29 @@ public class MainActivity extends Activity {
         return d == null || d.isEmpty() ? m : m + ": " + d;
     }
 
+    /** One-time cold-start breakdown toast, shown shortly after the first UI paint.
+        Turns the user's "it freezes on cold start" into a measured number: how long
+        from process birth to the UI being on screen, and (if the engine was already
+        warm) to the server answering /api. If UI is fast but the app still feels
+        frozen, the wait is elsewhere; if UI itself is slow, it is the large-APK /
+        WebView cold-start cost. */
+    private void reportBoot() {
+        if (bootInfoShown) return;
+        bootInfoShown = true;
+        // Per-launch baseline (tCreate, reset in onResume) — NOT the persistent
+        // process birth: KeepAliveService keeps the process alive across "relaunches",
+        // so Process.getStartUptimeMillis() would report minutes-since-first-start.
+        long birth = tCreate;
+        long ui = (tUiPaint > 0 ? tUiPaint - birth : -1);
+        long rd = (tRendered > 0 ? tRendered - birth : -1);
+        long srv = (tServerReady > 0 ? tServerReady - birth : -1);
+        String uiS = ui < 0 ? "?" : (ui / 1000) + "s";
+        String rdS = rd < 0 ? "yo'q" : (rd / 1000) + "s";
+        String srvS = srv < 0 ? (tServerReady > 0 ? "iliq" : "uyquda") : (srv / 1000) + "s";
+        android.util.Log.d("reel.boot", "birth=" + birth + " uiMs=" + ui + " renderMs=" + rd + " srvMs=" + srv);
+        toast("Sovuq start — Sahifa: " + uiS + "  Kontent: " + rdS + "  Server: " + srvS);
+    }
+
     private void boot() throws Exception {
         File reel = new File(getFilesDir(), "reel");
         File webDir = new File(reel, "web");
@@ -322,36 +480,107 @@ public class MainActivity extends Activity {
         String ver = BuildConfig.VERSION_NAME;
         File webStamp = new File(webDir, ".ver");
         if (!slurp(webStamp).equals(ver)) {
-            setBoot("Interfeys ochilmoqda…");
+            setBoot("Interfeys ochilmoqdaРІР‚В¦");
             deleteRecursive(webDir);
             copyAssets("web", webDir);
             write(webStamp, ver);
         }
 
-        /* 2. Termux libraries. One-time unpack of the 91 dependencies ffmpeg
-              needs. Marker file keeps reinstall cost at zero. */
-        File tmxStamp = new File(tmxlib, ".done");
-        // Re-extract whenever the app version changes, so ffmpeg's library
-        // closure (e.g. the libcurl + nghttp2/idn2/ssh2 deps we added) reaches
-        // installs that already unpacked the old set.
-        if (!slurp(tmxStamp).equals(BuildConfig.VERSION_NAME)) {
-            setBoot("Kutubxonalar ochilmoqda…\n\nBu bir marta, ~30 soniya");
-            deleteRecursive(tmxlib);
-            tmxlib.mkdirs();
-            unzipAsset("tmxlib.zip", tmxlib);
-            write(tmxStamp, BuildConfig.VERSION_NAME);
-        }
-
-        /* 3. ffmpeg entry points. The binaries themselves must stay in
-              nativeLibraryDir (only there may we exec), ffbin holds the plain
-              names yt-dlp searches for. */
+        /* 2. ffmpeg entry points (fast, no unzip). */
         ffbin.mkdirs();
         linkInto(ffbin, "ffmpeg", "libreelffmpeg.so");
         linkInto(ffbin, "ffprobe", "libreelffprobe.so");
-
         dlDir.mkdirs();
 
-        /* 4. The engine. */
+        /* 3. Enable static interception and paint the UI IMMEDIATELY from disk,
+              without waiting for Chaquopy/ffmpeg. The front-end is fully navigable
+              during the engine boot; only engine-backed actions wait (and the
+              front-end retries /api until the server is up). */
+        this.webDir = webDir;
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (pendingShare != null) {
+                    String u = pendingShare;
+                    pendingShare = null;
+                    routeShare(u);
+                } else if (pendingRoute != null) {
+                    String r = pendingRoute;
+                    pendingRoute = null;
+                    web.loadUrl("http://" + LOCAL + r);
+                } else {
+                    web.loadUrl("http://" + LOCAL + "/");
+                }
+                uiLoaded = true;
+            }
+        });
+
+        /* If a previous wake() (kept warm by KeepAliveService) already brought the
+           server up, reuse it instantly — flip the flag WITHOUT booting anything.
+           On a true cold start this ping fails in a few ms and the engine stays
+           asleep until the first user action. */
+        if (ping()) {
+            tServerReady = SystemClock.uptimeMillis();
+            serverReady = true;
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (bootPanel != null) bootPanel.setVisibility(View.GONE);
+                }
+            });
+        }
+
+        /* The engine is NOT started on the cold-launch path at all. It boots
+           ONLY on demand — the first time the user pastes a link / taps analyze
+           / searches / opens a tab (via ReelBridge.wake()). Nothing Python- or
+           ffmpeg-related runs while the UI paints, so launch is as fast as the
+           WebView itself (no Chaquopy/ffmpeg competing with the first frame). */
+    }
+
+    private volatile boolean engineBooting = false;
+
+    /** Single-flight engine start: safe to call from wake() and the fallback. */
+    private void startEngine() {
+        synchronized (this) {
+            if (engineBooting || serverReady) return;
+            engineBooting = true;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    engineBoot();
+                } catch (Throwable t) {
+                    bootError = brief(t);
+                    bootFailed = true;
+                    setBoot("Dvigatel yonmadi\n\n" + bootError);
+                }
+            }
+        }, "reel-engine").start();
+    }
+
+    private void engineBoot() throws Exception {
+        File reel = new File(getFilesDir(), "reel");
+        File tmxlib = new File(reel, "tmxlib");
+        File dlDir = new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel");
+        File webDir = this.webDir;
+
+        /* 3b. If the process was kept alive (persistent KeepAliveService) the server
+              is already running — reuse it and skip the whole ~15 s boot. */
+        if (ping()) {
+            tServerReady = SystemClock.uptimeMillis();
+            serverReady = true;
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (bootPanel != null) bootPanel.setVisibility(View.GONE);
+                }
+            });
+            return;
+        }
+
+        /* 4. The engine FIRST — Chaquopy + the HTTP server — so /api answers in
+              ~10-15 s. The heavy ffmpeg library unpack (step 6) happens AFTER the
+              server is already up and serving, so the first action no longer waits
+              behind a ~30 s unzip. ffmpeg-dependent downloads that start before the
+              unpack finishes simply fall back to no-merge formats (server.py already
+              handles "ffmpeg not available"). */
         setBoot("Dvigatel ishga tushmoqda…");
         if (!Python.isStarted()) {
             // Chaquopy 17 takes a Platform, not a config object; the lib/cache
@@ -376,36 +605,38 @@ public class MainActivity extends Activity {
             }
         }, "reel-server").start();
 
-        /* 5. Wait for /api/init, then load. The server binds before it blocks in
-              serve_forever, so a short retry loop is enough. */
-        setBoot("Tayyorlanmoqda…");
+        /* 5. Wait for /api/init to flip serverReady (fast — nothing heavy blocks it). */
+        boolean up = false;
         for (int i = 0; i < 120; i++) {
-            if (ping()) {
-                serverReady = true;
-                runOnUiThread(new Runnable() {
-                    @Override public void run() {
-                        bootPanel.setVisibility(View.GONE);
-                        if (pendingShare != null) {
-                            String u = pendingShare;
-                            pendingShare = null;
-                            routeShare(u);
-                        } else if (pendingRoute != null) {
-                            String r = pendingRoute;
-                            pendingRoute = null;
-                            web.loadUrl("http://" + LOCAL + r);
-                        } else {
-                            web.loadUrl("http://" + LOCAL + "/");
-                        }
-                    }
-                });
-                return;
-            }
+            if (ping()) { tServerReady = SystemClock.uptimeMillis(); serverReady = true; up = true; break; }
             if (bootFailed) return;
             Thread.sleep(500);
         }
-        bootFailed = true;
-        setBoot("Dvigatel javob bermayapti.\n\n" +
-            (bootError.isEmpty() ? "Ilova xavfsiz rejimda qayta ochib ko‘ring." : bootError));
+        if (!up) {
+            bootFailed = true;
+            setBoot("Dvigatel javob bermayapti.\n\n" +
+                (bootError.isEmpty() ? "Ilova xavfsiz rejimda qayta ochib ko'ring." : bootError));
+            return;
+        }
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (bootPanel != null) bootPanel.setVisibility(View.GONE);
+            }
+        });
+
+        /* 6. Termux libraries (ffmpeg's ~91 deps, 47 MB) — unpacked now, AFTER the
+              server is already answering, so it never delays the first screen or /api. */
+        try {
+            File stamp = new File(tmxlib, ".done");
+            if (!slurp(stamp).equals(BuildConfig.VERSION_NAME)) {
+                deleteRecursive(tmxlib);
+                tmxlib.mkdirs();
+                unzipAsset("tmxlib.zip", tmxlib);
+                write(stamp, BuildConfig.VERSION_NAME);
+            }
+        } catch (Exception e) {
+            bootError = "tmxlib: " + brief(e);
+        }
     }
 
     private boolean ping() {
@@ -434,7 +665,7 @@ public class MainActivity extends Activity {
                         bootPanel.setClickable(false);
                         bootFailed = false;
                         bootError = "";
-                        setBoot("Qayta ishga tushmoqda…");
+                        bootPanel.setVisibility(View.GONE);
                         startBoot();
                     }
                 });
@@ -443,6 +674,16 @@ public class MainActivity extends Activity {
     }
 
     // ---- filesystem helpers ------------------------------------------------
+
+    private static String mimeFor(String name) {
+        int dot = name.lastIndexOf('.');
+        String ext = dot >= 0 ? name.substring(dot + 1).toLowerCase() : "";
+        if (ext.equals("js") || ext.equals("mjs")) return "application/javascript";
+        if (ext.equals("webmanifest") || ext.equals("json")) return "application/manifest+json";
+        if (ext.equals("svg")) return "image/svg+xml";
+        String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+        return m != null ? m : "application/octet-stream";
+    }
 
     private static String slurp(File f) {
         try {
@@ -573,7 +814,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onRestoreInstanceState(Bundle saved) {
         super.onRestoreInstanceState(saved);
-        web.restoreState(saved);
+        /* Deliberately NOT web.restoreState(saved): boot() always loads the
+           UI fresh, and restoring would reload the old 127.0.0.1 URL before
+           webDir interception is ready on a cold start — a main-frame error
+           on re-entry after the app was swiped away. */
     }
 
     @Override
@@ -600,7 +844,24 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         web.onResume();
+        // Per-launch diagnostic baseline: KeepAlive keeps the process alive across
+        // "relaunches", so reset the paint stamps here (not in onCreate) to measure
+        // THIS entry rather than the original process birth.
+        tCreate = SystemClock.uptimeMillis();
+        tUiPaint = 0; tRendered = 0; bootInfoShown = false;
         checkForShellUpdate();
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != REQ_IG_LOGIN) return;
+        boolean ok = res == RESULT_OK && data != null && data.getBooleanExtra("loggedIn", false);
+        // Tell the web UI the instant the login window closes (it also re-polls
+        // /api/auth on visibility change, so this is just the fast path).
+        if (web != null) {
+            web.evaluateJavascript("window.reelIgAuth&&window.reelIgAuth(" + ok + ")", null);
+        }
     }
 
     @Override
@@ -623,8 +884,20 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        /* The server thread dies with the process; nothing to unbind. */
-        if (web != null) web.destroy();
+        /* The server thread dies with the process; nothing to unbind. Detach the
+           bridge and any fullscreen video so the WebView (and its inner Bridge
+           holding this Activity) cannot outlive the activity. */
+        if (web != null) {
+            try {
+                exitVideoFullscreen();
+                web.stopLoading();
+                web.removeJavascriptInterface("ReelBridge");
+                web.setWebViewClient(null);
+                web.setWebChromeClient(null);
+                web.destroy();
+            } catch (Exception ignored) { }
+            web = null;
+        }
         super.onDestroy();
     }
 
@@ -661,7 +934,7 @@ public class MainActivity extends Activity {
                 .build();
             enterPictureInPictureMode(params);
         } catch (Exception ignored) {
-            /* OEM without PiP — the app behaves as before */
+            /* OEM without PiP РІР‚вЂќ the app behaves as before */
         }
     }
 
@@ -685,7 +958,7 @@ public class MainActivity extends Activity {
         if (!"text/plain".equals(intent.getType())) return;
         String link = firstUrl(intent.getStringExtra(Intent.EXTRA_TEXT));
         if (link == null) {
-            toast("Bu ulanishda havola yo‘q");
+            toast("Bu ulanishda havola yoРІР‚Вq");
             return;
         }
         if (!serverReady) {
@@ -721,7 +994,7 @@ public class MainActivity extends Activity {
         // permission is missing, say so plainly and offer the system page.
         web.loadUrl("http://" + LOCAL + "/share?url=" + Uri.encode(link));
         if (miniOn && !canOverlay) {
-            toast("Mini-oycha uchun ruxsat YO'Q — Sozlamada Reel'ga 'boshqa ilovalar ustida'ni YOQING");
+            toast("Mini-oycha uchun ruxsat YO'Q РІР‚вЂќ Sozlamada Reel'ga 'boshqa ilovalar ustida'ni YOQING");
             try {
                 startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         Uri.parse("package:" + getPackageName())));
@@ -749,7 +1022,7 @@ public class MainActivity extends Activity {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (Exception ignored) {
-                toast("Ochib bo‘lmadi: " + url);
+                toast("Ochib boРІР‚Вlmadi: " + url);
             }
             return true;
         }
@@ -764,7 +1037,7 @@ public class MainActivity extends Activity {
     // ---- exports -----------------------------------------------------------
 
     /**
-     * Files already live on the phone, so this is not "download" any more — it
+     * Files already live on the phone, so this is not "download" any more РІР‚вЂќ it
      * copies a finished file into the public Downloads folder so other apps and
      * a USB connection can see it.
      */
@@ -782,17 +1055,17 @@ public class MainActivity extends Activity {
             r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
             DownloadManager dm = (DownloadManager) getSystemService(Context.DOWNLOAD_SERVICE);
             dm.enqueue(r);
-            toast("↓ Yuklamalar papkasiga ko‘chirilmoqda: " + name);
+            toast("РІвЂ вЂњ Yuklamalar papkasiga koРІР‚Вchirilmoqda: " + name);
         } catch (Exception ex) {
             try {
                 startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (Exception ignored) {
-                toast("Ochib bo‘lmadi: " + ex.getMessage());
+                toast("Ochib boРІР‚Вlmadi: " + ex.getMessage());
             }
         }
     }
 
-    /** Hand a finished file to another app (messenger, drive, editor…). */
+    /** Hand a finished file to another app (messenger, drive, editorРІР‚В¦). */
     private void shareFile(String url) {
         try {
             Intent send = new Intent(Intent.ACTION_SEND);
@@ -801,19 +1074,23 @@ public class MainActivity extends Activity {
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(send, "Ulashish"));
         } catch (Exception e) {
-            toast("Ulab bo‘lmadi — faylni Yuklamalar orqali oling");
+            toast("Ulab boРІР‚Вlmadi РІР‚вЂќ faylni Yuklamalar orqali oling");
         }
     }
 
-    private void toast(String text) {
-        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    private void toast(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                Toast.makeText(MainActivity.this, text, Toast.LENGTH_SHORT).show();
+            }
+        });
     }
 
     // ---- shell self-update -------------------------------------------------
 
     /**
      * The UI ships inside the APK now, so unlike the thin shell this build has
-     * nothing to fetch for a screen change — only a real engine update needs a
+     * nothing to fetch for a screen change РІР‚вЂќ only a real engine update needs a
      * new APK. GitHub is the channel that works when no PC is around; the
      * download URL is a plain CDN redirect, so no token and no API rate limit.
      */
@@ -841,9 +1118,20 @@ public class MainActivity extends Activity {
                 }
                 final String[] result = info;
                 if (result != null) {
+                    final int code = result.length > 3 ? Integer.parseInt(result[3]) : 0;
+                    long laterUntil = prefs().getLong(KEY_UPDATE_LATER, 0L);
+                    int deferred = prefs().getInt(KEY_UPDATE_LATER_VERSION, 0);
+                    // "Later" only suppresses THAT version (or older). A strictly
+                    // newer build must still prompt РІР‚вЂќ otherwise deferring v4.42 for
+                    // 3h would also hide a v4.43 that appears an hour later.
+                    if (System.currentTimeMillis() < laterUntil && deferred >= code) return;
                     runOnUiThread(new Runnable() {
                         @Override public void run() {
-                            startDownload(result[0], result[1], result.length > 2 ? result[2] : "");
+                            // Small in-app card over the home screen (Update/Later),
+                            // not an auto-download and not a separate page.
+                            pendingUpdateCode = code;
+                            showUpdatePopup(result[1], result[0],
+                                result.length > 2 ? result[2] : "", code);
                         }
                     });
                 }
@@ -851,12 +1139,38 @@ public class MainActivity extends Activity {
         }, "reel-update").start();
     }
 
+    /** Ask the web UI to show a small "update available" card over home. */
+    private void showUpdatePopup(String versionName, String url, String sha256, int code) {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("version", versionName);
+            o.put("url", url);
+            o.put("sha256", sha256 == null ? "" : sha256);
+            o.put("code", code);
+            o.put("ready", isApkReady(sha256));
+            web.evaluateJavascript("window.showUpdatePopup&&window.showUpdatePopup(" + o + ")", null);
+        } catch (Exception ignored) {}
+    }
+
+    /** True when a valid, already-downloaded update APK is on disk (so the card
+     *  offers "Install" at 100% instead of re-downloading from 0%). */
+    private boolean isApkReady(String sha256) {
+        try {
+            File apk = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "reel-update.apk");
+            if (!apk.isFile() || apk.length() <= 0) return false;
+            String want = sha256 == null ? "" : sha256.trim().toLowerCase();
+            return want.isEmpty() || want.equals(sha256Hex(apk));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** Returns {apkUrl, versionName} when a strictly newer build exists. */
     private String[] newerFrom(String metaUrl, String apkBase) {
         try {
             HttpURLConnection c = (HttpURLConnection) new URL(metaUrl).openConnection();
-            c.setConnectTimeout(6000);
-            c.setReadTimeout(6000);
+            c.setConnectTimeout(4000);
+            c.setReadTimeout(4000);
             c.setInstanceFollowRedirects(true);
             c.setRequestProperty("User-Agent", "Reel-Mobile");
             if (c.getResponseCode() != 200) return null;
@@ -871,7 +1185,7 @@ public class MainActivity extends Activity {
                 : "https://github.com/" + repoSlug() + "/releases/latest/download/";
             String apk = direct.startsWith("http") ? direct : base + file;
             return new String[]{apk, j.optString("versionName", String.valueOf(code)),
-                               j.optString("sha256", "").toLowerCase()};
+                                j.optString("sha256", "").toLowerCase(), String.valueOf(code)};
         } catch (Exception e) {
             return null;
         }
@@ -887,47 +1201,60 @@ public class MainActivity extends Activity {
     /** Single-flight download + install: a second call while one is running is
      *  ignored, so mashing the button can never start parallel writes to the
      *  same APK file (which corrupted it and froze the phone before). */
-    private void startDownload(final String apkUrl, final String versionName, String sha256) {
+    private void startDownload(final String apkUrl, final String versionName, final String sha256) {
         if (updateDownloading) return;
         updateDownloading = true;
-        updateState = "downloading";
-        updatePct = 0;
-        updateVersion = versionName;
-        updateError = "";
-        expectedApkSha256 = sha256 == null ? "" : sha256.trim().toLowerCase();
-        toast("Yangi versiya " + versionName + " yuklanmoqda");
+        final String wantSha = sha256 == null ? "" : sha256.trim().toLowerCase();
+        // All file I/O and SHA-256 hashing runs on this worker thread. Hashing a
+        // ~105 MB APK on the JS bridge or the UI thread freezes the phone.
         new Thread(new Runnable() {
             @Override public void run() {
                 File out = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "reel-update.apk");
                 try {
-                    HttpURLConnection c = (HttpURLConnection) new URL(apkUrl).openConnection();
-                    c.setInstanceFollowRedirects(true);
-                    c.setRequestProperty("User-Agent", "Reel-Mobile");
-                    long total = c.getContentLengthLong();
-                    InputStream in = c.getInputStream();
-                    OutputStream os = new FileOutputStream(out);
-                    byte[] buf = new byte[1 << 16];
-                    int n; long got = 0;
-                    while ((n = in.read(buf)) > 0) {
-                        os.write(buf, 0, n); got += n;
-                        updatePct = total > 0 ? (int) (got * 100 / total) : 0;
-                        showUpdateNotif(versionName, updatePct);
+                    // Reuse an already-downloaded, verified APK: if the installer was
+                    // dismissed earlier, re-tapping must NOT re-download 0->100% again.
+                    boolean reuse = out.isFile() && out.length() > 0
+                        && (wantSha.isEmpty() || wantSha.equals(sha256Hex(out)));
+                    if (!reuse) {
+                        HttpURLConnection c = (HttpURLConnection) new URL(apkUrl).openConnection();
+                        c.setInstanceFollowRedirects(true);
+                        c.setRequestProperty("User-Agent", "Reel-Mobile");
+                        long total = c.getContentLengthLong();
+                        InputStream in = c.getInputStream();
+                        OutputStream os = new FileOutputStream(out);
+                        byte[] buf = new byte[1 << 16];
+                        int n; long got = 0;
+                        updateState = "downloading"; updatePct = 0; updateError = "";
+                        updateVersion = versionName; expectedApkSha256 = wantSha;
+                        while ((n = in.read(buf)) > 0) {
+                            os.write(buf, 0, n); got += n;
+                            updatePct = total > 0 ? (int) (got * 100 / total) : 0;
+                            showUpdateNotif(versionName, updatePct);
+                        }
+                        os.close(); in.close();
+                        // Integrity pin, verified here (off the UI thread).
+                        if (wantSha.length() == 64 && !wantSha.equals(sha256Hex(out))) {
+                            out.delete();
+                            cancelUpdateNotif();
+                            updateState = "error"; updateError = "sha256";
+                            updateDownloading = false;
+                            toast("Fayl mos kelmadi (xavfsizlik tekshiruvi) РІР‚вЂќ qayta urining");
+                            return;
+                        }
                     }
-                    os.close(); in.close();
-                    updatePct = 100;
-                    showUpdateNotif(versionName, 100);
+                    expectedApkSha256 = wantSha;
+                    updateVersion = versionName;
+                    updateState = "done"; updatePct = 100;
                     updateDownloading = false;
-                    updateState = "done";
                     runOnUiThread(new Runnable() {
                         @Override public void run() { launchInstaller(); }
                     });
                 } catch (Exception e) {
-                    updateDownloading = false;
                     updateState = "error";
                     updateError = e.getMessage() == null ? "xato" : e.getMessage();
-                    runOnUiThread(new Runnable() {
-                        @Override public void run() { toast("Yangilanish yuklanmadi: " + e.getMessage()); }
-                    });
+                    updateDownloading = false;
+                    cancelUpdateNotif();
+                    toast("Yangilanish yuklanmadi: " + e.getMessage());
                 }
             }
         }, "reel-update-dl").start();
@@ -937,14 +1264,15 @@ public class MainActivity extends Activity {
     private void showUpdateNotif(String versionName, int pct) {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (Build.VERSION.SDK_INT >= 26) {
+            if (Build.VERSION.SDK_INT >= 26 && !notifChannelReady) {
                 NotificationChannel ch = new NotificationChannel("reel_update", "Yangilanish",
                         NotificationManager.IMPORTANCE_LOW);
                 nm.createNotificationChannel(ch);
+                notifChannelReady = true;
             }
             NotificationCompat.Builder b = new NotificationCompat.Builder(this, "reel_update")
                     .setContentTitle("Reel " + versionName)
-                    .setContentText(pct >= 100 ? "Tayyorlanmoqda…" : "Yuklanmoqda " + pct + "%")
+                    .setContentText(pct >= 100 ? "TayyorlanmoqdaРІР‚В¦" : "Yuklanmoqda " + pct + "%")
                     .setSmallIcon(android.R.drawable.stat_sys_download)
                     .setOngoing(pct < 100)
                     .setProgress(100, pct, pct <= 0);
@@ -952,28 +1280,32 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
 
+    /** Clear the download notification on every terminal outcome. */
+    private void cancelUpdateNotif() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(7777);
+        } catch (Exception ignored) {}
+    }
+
     /** Open the system installer for the just-downloaded update APK (content:// URI). */
     private void launchInstaller() {
         File apk = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "reel-update.apk");
         Log.i("reel-update", "launchInstaller exists=" + apk.isFile() + " size=" + apk.length());
-        if (!apk.isFile()) { toast("Yangilanish fayli topilmadi"); return; }
-        // Integrity pin: when app.json carries a sha256, refuse a mismatched APK.
-        if (expectedApkSha256 != null && expectedApkSha256.length() == 64) {
-            String got = sha256Hex(apk);
-            if (got == null || !got.equals(expectedApkSha256)) {
-                toast("Fayl mos kelmadi (xavfsizlik tekshiruvi) — yangilanish bekor qilindi");
-                return;
-            }
-        }
+        // The APK was already sha-verified on the worker thread in startDownload, so
+        // we must NOT hash again here РІР‚вЂќ this runs on the UI thread.
+        if (!apk.isFile()) { cancelUpdateNotif(); toast("Yangilanish fayli topilmadi"); return; }
         try {
             Uri uri = FileProvider.getUriForFile(this, getPackageName() + ".fileprovider", apk);
             Intent in = new Intent(Intent.ACTION_VIEW);
             in.setDataAndType(uri, "application/vnd.android.package-archive");
             in.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             in.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            cancelUpdateNotif();
             startActivity(in);
         } catch (Exception e) {
-            toast("O'rnatib bo'lmadi — Yuklamalar/reel-update.apk ni oching");
+            cancelUpdateNotif();
+            toast("O'rnatib bo'lmadi РІР‚вЂќ Yuklamalar/reel-update.apk ni oching");
         }
     }
 
@@ -1060,13 +1392,30 @@ public class MainActivity extends Activity {
             try { KeepAliveService.progress(MainActivity.this, title, pct); } catch (Exception ignored) {}
         }
 
+        /** Diagnostics: the front-end calls this once the Home content is actually
+         *  painted on screen. If the page finishes fast but this never fires (or
+         *  fires very late), the cold-start blank screen is a render problem, not a
+         *  server problem. */
+        @JavascriptInterface
+        public void markRendered() {
+            if (tRendered == 0) tRendered = SystemClock.uptimeMillis();
+        }
+
+        /** The front-end calls this the first time an engine-backed action is
+         *  needed (paste a link, search, open a tab). It boots Chaquopy + ffmpeg
+         *  on demand so the cold launch stays instant. Single-flight in Java. */
+        @JavascriptInterface
+        public void wake() {
+            startEngine();
+        }
+
         @JavascriptInterface
         public String storageDir() {
             return getExternalFilesDir(Environment.DIRECTORY_MOVIES) != null
                 ? "Telefon xotirasi / Reel" : "Ilova xotirasi / Reel";
         }
 
-        /** CHECK ONLY — fetch + compare, return JSON, never download. The UI shows
+        /** CHECK ONLY РІР‚вЂќ fetch + compare, return JSON, never download. The UI shows
          *  a "Yuklab olish" button from this result; download is a separate action. */
         @JavascriptInterface
         public String checkUpdate() {
@@ -1127,6 +1476,26 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** "Keyinroq": suppress THIS version's auto-update card for N hours. */
+        @JavascriptInterface
+        public void updateLater(final String hours) {
+            int h = 12;
+            try { h = Integer.parseInt((hours == null ? "" : hours).trim()); } catch (Exception ignored) {}
+            if (h < 1) h = 1;
+            if (h > 720) h = 720;
+            prefs().edit()
+                .putLong(KEY_UPDATE_LATER, System.currentTimeMillis() + (long) h * 3600L * 1000L)
+                .putInt(KEY_UPDATE_LATER_VERSION, pendingUpdateCode)
+                .apply();
+        }
+
+        /** "1" when a valid update APK is already downloaded (so the UI can show
+         *  Install at 100% instead of re-downloading). */
+        @JavascriptInterface
+        public String updateReady() {
+            return isApkReady(expectedApkSha256) ? "1" : "0";
+        }
+
         /** {granted, miniOn} for the share mini-window UI. */
         @JavascriptInterface
         public String overlayStatus() {
@@ -1166,13 +1535,16 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** Open the Instagram login web-view; it captures cookies on its own. */
+        /** "Kirish": open the in-app Instagram login web-view, which captures the
+         *  session cookies into <files>/reel/cookies.txt so the engine can download
+         *  protected / following-only content. (Android's sandbox means opening the
+         *  IG app itself would NOT hand Reel the session, so we log in here.) */
         @JavascriptInterface
         public void openIgLogin() {
             runOnUiThread(new Runnable() {
                 @Override public void run() {
                     try {
-                        startActivity(new Intent(MainActivity.this, IgLoginActivity.class));
+                        startActivityForResult(new Intent(MainActivity.this, IgLoginActivity.class), REQ_IG_LOGIN);
                     } catch (Exception e) {
                         Toast.makeText(MainActivity.this, "Ochib bo'lmadi", Toast.LENGTH_SHORT).show();
                     }
@@ -1199,11 +1571,34 @@ public class MainActivity extends Activity {
         /** Forget the stored Instagram session. */
         @JavascriptInterface
         public void igLogout() {
-            try {
-                new File(new File(getFilesDir(), "reel"), "cookies.txt").delete();
-                CookieManager.getInstance().removeAllCookies(null);
-                CookieManager.getInstance().flush();
-            } catch (Exception ignored) { }
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        new File(new File(getFilesDir(), "reel"), "cookies.txt").delete();
+                        CookieManager cm = CookieManager.getInstance();
+                        cm.removeAllCookie();
+                        cm.flush();
+                    } catch (Exception ignored) { }
+                }
+            });
+        }
+
+        /** Open this app's Android system settings (App info) РІР‚вЂќ used by the
+         *  Settings "server-edit" affordance to reach storage/permission screens. */
+        @JavascriptInterface
+        public void openSettings() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.parse("package:" + getPackageName()));
+                        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(i);
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "Sozlamalar ochilmadi", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
         }
 
         @JavascriptInterface
@@ -1253,7 +1648,7 @@ public class MainActivity extends Activity {
                         send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                         startActivity(Intent.createChooser(send, "Ulashish"));
                     } catch (Exception e) {
-                        toast("Ulab bo'lmadi — faylni Yuklamalar orqali oling");
+                        toast("Ulab bo'lmadi РІР‚вЂќ faylni Yuklamalar orqali oling");
                     }
                 }
             });
@@ -1383,8 +1778,7 @@ public class MainActivity extends Activity {
                 @Override public void run() {
                     bootFailed = false;
                     bootError = "";
-                    bootPanel.setVisibility(View.VISIBLE);
-                    setBoot("Qayta ishga tushmoqda…");
+                    bootPanel.setVisibility(View.GONE);
                     startBoot();
                 }
             });

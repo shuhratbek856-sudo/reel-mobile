@@ -2,5 +2,5 @@
 <resources>
     <color name="reel_bg">#f3f3f6</color>
     <color name="reel_bg_dark">#0c0d11</color>
-    <color name="ic_launcher_background">#1d1d26</color>
+    <color name="ic_launcher_background">#000000</color>
 </resources>
