@@ -94,7 +94,7 @@
             <button class="btn btn--secondary btn--sm" id="ig-login" type="button">Kirish</button>
           </div>
           <p class="inline-error" id="home-error" role="alert" hidden></p>
-          <button class="btn btn--ghost btn--mini" id="alt-client" type="button" hidden>Boshqa mijoz (iOS) bilan qayta urinish</button>
+          <button class="btn btn--ghost btn--mini" id="alt-client" type="button" hidden><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Boshqa mijoz (iOS) bilan qayta urinish</button>
           <button class="clip-chip" id="clip-chip" type="button" hidden>
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3"/></svg>
             <span id="clip-text">Buferdagi havola</span>
@@ -117,7 +117,7 @@
             <p class="q-label">Audio <span class="q-optional">(ixtiyoriy)</span></p>
             <div class="q-grid" id="a-grid"></div>
             <p class="v-size" id="v-size" hidden></p>
-            <button class="btn btn--ghost btn--mini" id="pl-open" type="button" hidden>Ro'yxatdan tanlash</button>
+            <button class="btn btn--ghost btn--mini" id="pl-open" type="button" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span id="pl-open-label">Ro'yxatdan tanlash</span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
             <button class="vopt-toggle" id="vopt-toggle" type="button" aria-haspopup="dialog">
               <span>Qo'shimcha</span><span class="vopt-badge" id="vopt-badge" hidden>0</span><i class="vopt-chev" aria-hidden="true"></i>
             </button>
@@ -125,7 +125,7 @@
               <button class="btn btn--secondary" id="video-back">Bekor</button>
               <button class="btn btn--primary" id="start" disabled>Boshlash<span class="arrow" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg></span></button>
             </div>
-            <button class="btn btn--secondary" id="combo-start" type="button" hidden>Video + Audio + GIF</button>
+            <button class="btn btn--secondary" id="combo-start" type="button" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5Z"/><path d="M3 13l9 5 9-5"/></svg>Video + Audio + GIF</button>
           </div>
         </section>
 
@@ -157,7 +157,7 @@
             <p class="remote-only">Reel’da havola yuboring — bu yerda jonli progress yuradi. Ilovani yopsangiz ham serverda tugaydi.</p>
             <p class="local-only">Reel’da havola yuboring — bu yerda jonli progress yuradi. Ilovani yopsangiz ham yuklash telefonda davom etadi.</p>
             <button class="btn btn--secondary" id="jobs-new">Yangi havola</button>
-            <button class="btn btn--ghost" id="jobs-history" type="button">Tarix</button>
+            <button class="btn btn--ghost" id="jobs-history" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3.5 2"/></svg>Tarix</button>
           </div>
         </section>
 
@@ -340,11 +340,13 @@
                 <button class="switch" id="sw-autogallery" role="switch" aria-checked="false" type="button" aria-label="Galereyaga avtomatik ko'chirish"><i></i></button>
               </div>
               <small>Yuklash tugashi bilan fayl o‘zi Galereya/Movies/Reel ga ko‘chadi.</small>
+              <div class="field-sep"></div>
               <div class="field-row field-toggle">
                 <span class="t">Faqat Wi-Fi</span>
                 <button class="switch" id="sw-wifionly" role="switch" aria-checked="false" type="button" aria-label="Faqat Wi-Fi"><i></i></button>
               </div>
               <small>Yoniq bo‘lsa, mobil tarmoqda yuklashlar navbatda turadi, Wi-Fi qaytsa boshlanadi.</small>
+              <div class="field-sep"></div>
               <div class="field-row field-toggle">
                 <span class="t">Rang videodan avtomatik</span>
                 <button class="switch" id="sw-accentauto" role="switch" aria-checked="false" type="button" aria-label="Rang videodan avtomatik"><i></i></button>
@@ -352,7 +354,7 @@
               <small>Akcent rang har videoning muqovasidan olinadi (qo‘l rangi tanlansa, bu o‘chadi).</small>
               <div class="field-sep"></div>
               <div class="field-row"><span class="t">Fragmentlar (parallel)</span></div>
-              <div class="frag-row" id="frag-chips">
+              <div class="brate-chips" id="frag-chips">
                 <button class="brate" data-frag="4" type="button">4</button>
                 <button class="brate" data-frag="8" type="button">8</button>
                 <button class="brate" data-frag="16" type="button">16</button>
@@ -360,7 +362,7 @@
               <small>Ko‘proq fragment — tezroq yuklash, ko‘proq batareya sarfi.</small>
               <div class="field-row" style="margin-top:8px"><span class="t">Fayl nomi shabloni</span></div>
               <input class="repo-input" id="fn-template" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="%(title).180B [%(id)s].%(ext)s" aria-label="Fayl nomi shabloni">
-              <div class="repo-row">
+              <div class="repo-row fn-tpl-row">
                 <button class="btn btn--ghost btn--mini fn-tpl" data-tpl="%(title).180B [%(id)s].%(ext)s" type="button">Oddiy</button>
                 <button class="btn btn--ghost btn--mini fn-tpl" data-tpl="%(extractor)s/%(title).120B [%(id)s].%(ext)s" type="button">Sayt papkasi</button>
                 <button class="btn btn--ghost btn--mini fn-tpl" data-tpl="%(uploader)s/%(title).120B [%(id)s].%(ext)s" type="button">Muallif papkasi</button>
@@ -369,12 +371,11 @@
               <small>Maydonlar: %(title)s · %(id)s · %(ext)s · %(uploader)s · %(extractor)s · %(upload_date)s. Bo‘sh = standart.</small>
             </div>
             <div class="field">
-              <div class="field-row"><span class="t">Instagram profili</span>
-                <span class="seg seg-full" role="group" aria-label="Instagram profili">
-                  <button id="igp-1" type="button" aria-pressed="true">Profil 1</button>
-                  <button id="igp-2" type="button" aria-pressed="false">Profil 2</button>
-                </span>
-              </div>
+              <div class="field-row"><span class="t">Instagram profili</span></div>
+              <span class="seg seg-full" role="group" aria-label="Instagram profili">
+                <button id="igp-1" type="button" aria-pressed="true">Profil 1</button>
+                <button id="igp-2" type="button" aria-pressed="false">Profil 2</button>
+              </span>
               <small>Har profil — alohida sessiya (ish/shaxsiy). “Kirish” tugmasi tanlangan profilga kiradi.</small>
             </div>
             <div class="field">

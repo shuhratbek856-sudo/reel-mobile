@@ -1545,8 +1545,13 @@ main { will-change: opacity; }
 /* v4.46.1 design polish: every v4.46 control gets hover + press feedback,
    and the fragments chips sit in their own left-aligned row (not squeezed
    against the settings edge by the space-between field row). */
-.frag-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.frag-row .brate { flex: 0 0 auto; }
+#frag-chips { margin-top: 8px; }
+.fn-tpl-row { flex-wrap: wrap; }
+.fn-tpl-row .fn-tpl { flex: 1 1 42%; text-align: center; }
+#pl-open { width: 100%; justify-content: flex-start; gap: 10px; }
+#pl-open svg:last-child { margin-left: auto; }
+.pl-list .picker-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pmenu-item[aria-pressed="true"] { color: var(--accent); }
 .brate:active { transform: scale(0.93); }
 .fn-tpl:active { transform: scale(0.96); }
 #combo-start:active, #pl-open:active { transform: scale(0.98); }
@@ -1556,6 +1561,7 @@ main { will-change: opacity; }
   .seg button:hover { color: var(--text); }
   .fn-tpl:hover { background: var(--surface-2, rgba(0,0,0,.05)); }
   .hist-retry:hover, .hist-open:hover { filter: brightness(1.07); }
+  .hist-row:hover { background: var(--surface-2, rgba(0,0,0,.04)); }
   #lib-grid:hover { color: var(--text); }
   .file-fav:hover { color: var(--accent); }
 }

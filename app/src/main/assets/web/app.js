@@ -1036,7 +1036,7 @@ function renderVideo() {
   const plRow = $("opt-playlist-row");
   if (plRow) { plRow.hidden = !p.isPlaylist; if (!p.isPlaylist) $("opt-playlist").checked = false; }
   const plBtn = $("pl-open");
-  if (plBtn) { plBtn.hidden = !p.isPlaylist; plBtn.textContent = "Ro'yxatdan tanlash" + (p.nEntries ? ` (${p.nEntries})` : ""); }
+  if (plBtn) { plBtn.hidden = !p.isPlaylist; const lbl = $("pl-open-label"); if (lbl) lbl.textContent = "Ro'yxatdan tanlash" + (p.nEntries ? ` (${p.nEntries})` : ""); }
   const comboBtn = $("combo-start");
   if (comboBtn) comboBtn.hidden = !(p.heights && p.heights.length);
   state.formatId = "";
