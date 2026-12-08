@@ -221,3 +221,26 @@ $env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-21.0.13.9-hotspot'
   release digest matches. Still NOT device-tested: user to confirm story download after
   re-login (existing wiped sessions need one fresh "Kirish" — the destroyed sessionid
   cannot be recovered) and post-update entry smoothness.
+
+## v4.46.2 (bbc047f) — designer pass over all v4.46 additions
+
+User asked for every self-added control designed properly, not just the two he named
+(hover + fragments edge). Audit fixes:
+- Fragments: own full-width segmented row (`.brate-chips`, flex:1 thirds) under its label —
+  previously chips sat in the space-between label row squeezed to the settings edge.
+- IG profiles: segment moved to its own full-width row under the label (`.seg-full` block).
+- Filename-template preset chips: wrap 2-per-row (`.fn-tpl-row`, flex 1 1 42%) instead of
+  one cramped nowrap row.
+- Switch groups (autogallery/wifi/accent-auto) separated by `.field-sep` dividers.
+- Video view: playlist button is now a full-width icon row (list icon + label + chevron,
+  label in `#pl-open-label` span so JS no longer wipes inner markup); combo button and
+  Tarix/alt-client buttons gained matching stroke icons (layers/history/rotate).
+- Playlist rows: title span ellipsizes instead of pushing the duration out.
+  History rows get hover background. Player menu pressed items (favorite, A–B) highlight
+  in accent (`.pmenu-item[aria-pressed="true"]`).
+- Home widget: app icon added above the title (RemoteViews ImageView).
+- Hover (fine pointers) + press states verified/augmented for: `.brate`, `.fn-tpl`,
+  `.seg button`, hist buttons, `#lib-grid`, `.file-fav`, `#combo-start`, `#pl-open`,
+  `.pl-list .picker-row`.
+- Verified: assembleArm64Release PASS, node --check PASS, release digest matches.
+  Still NOT device-tested (visual check on the A05s pending user confirmation).
