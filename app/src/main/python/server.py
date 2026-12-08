@@ -59,9 +59,9 @@ def _log(msg: str) -> None:
             LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
             with open(LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(line)
-        # keep it small
-        if LOG_FILE.stat().st_size > 200_000:
-            data = LOG_FILE.read_bytes()[-120_000:]
+        # keep it small but retain a long error history (persist all errors)
+        if LOG_FILE.stat().st_size > 1_500_000:
+            data = LOG_FILE.read_bytes()[-900_000:]
             LOG_FILE.write_bytes(data)
     except OSError:
         pass
@@ -645,6 +645,7 @@ def _run_download(job: Job) -> None:
             job.percent = 100.0
             if job.opts.get("loudnorm") and job.filepath:
                 _apply_loudnorm(job)
+            _pregen_poster(job.filepath)
         else:
             job.status = "error"
             job.error = result.error or "noma'lum xatolik"
@@ -1980,6 +1981,25 @@ def thumb_bytes(name: str) -> tuple[bytes, str] | None:
         return cache.read_bytes(), "image/jpeg"
     except OSError:
         return None
+
+
+def _pregen_poster(filepath: str) -> None:
+    """Warm the poster cache right after a download finishes, while ffmpeg is
+    definitely available. The engine is fully deferred on cold start, so a later
+    history/library view would otherwise find ffmpeg cold and show no thumbnail.
+    Best-effort: never raises, never blocks the caller beyond one frame grab."""
+    try:
+        if not filepath:
+            return
+        p = Path(filepath)
+        if not p.is_file():
+            return
+        if p.suffix[1:].lower() not in (MEDIA_EXTENSIONS | {"gif"}):
+            return  # audio has no poster
+        rel = str(p.resolve().relative_to(DOWNLOAD_DIR.resolve())).replace("\\", "/")
+        thumb_bytes(rel)
+    except Exception:  # noqa: BLE001 - pre-warm is strictly optional
+        pass
 
 
 # yt-dlp names its per-format fragments "<title> [id].f398.mp4" and the merge
@@ -3335,7 +3355,7 @@ class Handler(BaseHTTPRequestHandler):
             lines = []
             try:
                 if LOG_FILE.is_file():
-                    lines = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-200:]
+                    lines = LOG_FILE.read_text(encoding="utf-8", errors="replace").splitlines()[-1500:]
             except OSError:
                 pass
             return self._json({"lines": lines})

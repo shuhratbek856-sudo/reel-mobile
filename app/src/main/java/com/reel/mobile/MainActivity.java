@@ -2380,7 +2380,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String getRepo() {
             String r = prefs().getString(KEY_REPO, "");
-            return r == null ? "" : r;
+            return (r == null || r.trim().isEmpty()) ? DEFAULT_REPO : r;
         }
 
         @JavascriptInterface

@@ -2434,7 +2434,15 @@ if ($("lib-grid")) {
     store.set("rm.libgrid", state.libGrid ? "1" : "0");
     $("lib-grid").setAttribute("aria-pressed", String(state.libGrid));
     const kind = state.libKind;
-    if (state.libCache[kind]) paintFiles($("file-list"), state.libCache[kind]);
+    const list = $("file-list");
+    if (state.libCache[kind]) {
+      if (list) list.classList.remove("file-list--anim");
+      paintFiles(list, state.libCache[kind]);
+      if (list) {
+        list.classList.add("file-list--anim");
+        setTimeout(() => list.classList.remove("file-list--anim"), 420);
+      }
+    }
   });
 }
 if ($("lib-dedupe")) $("lib-dedupe").addEventListener("click", () => {
@@ -3282,6 +3290,10 @@ $("sheet-scrim").addEventListener("click", () => {
   else if (!$("rename-sheet").hidden) closeRename();
   else if (!$("vopt-sheet").hidden) closeVOptions();
   else if (!$("preset-sheet").hidden) closePicker();
+  else if ($("eparam-sheet") && !$("eparam-sheet").hidden) { $("eparam-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+  else if ($("efile-sheet") && !$("efile-sheet").hidden) { $("efile-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+  else if ($("playlist-sheet") && !$("playlist-sheet").hidden) closeSheetEl($("playlist-sheet"));
+  else if ($("history-sheet") && !$("history-sheet").hidden) closeSheetEl($("history-sheet"));
   else if ($("cap-sheet") && !$("cap-sheet").hidden) closeCap();
   else closePlayer();
 });
@@ -3294,6 +3306,10 @@ document.addEventListener("keydown", (e) => {
   else if (!$("rename-sheet").hidden) closeRename();
   else if (!$("vopt-sheet").hidden) closeVOptions();
   else if (!$("preset-sheet").hidden) closePicker();
+  else if ($("eparam-sheet") && !$("eparam-sheet").hidden) { $("eparam-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+  else if ($("efile-sheet") && !$("efile-sheet").hidden) { $("efile-sheet").hidden = true; $("sheet-scrim").hidden = true; }
+  else if ($("playlist-sheet") && !$("playlist-sheet").hidden) closeSheetEl($("playlist-sheet"));
+  else if ($("history-sheet") && !$("history-sheet").hidden) closeSheetEl($("history-sheet"));
   else if ($("cap-sheet") && !$("cap-sheet").hidden) closeCap();
   else if (!$("player").hidden && $("player").classList.contains("pseudo-full"))
     $("player").classList.remove("pseudo-full");

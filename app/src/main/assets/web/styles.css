@@ -456,7 +456,7 @@ h1.h1--sm { font-size: 24px; }
 .list-head h2 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.03em; }
 .count-badge { padding: 2px 8px; border-radius: var(--radius-full); background: var(--accent-muted); color: var(--text-muted); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .seg { position: relative; display: inline-flex; margin-left: auto; padding: 4px; border-radius: var(--radius-full); background: var(--accent-muted); }
-.seg button { position: relative; z-index: 1; min-height: 40px; padding: 0 10px; border-radius: var(--radius-full); font-size: 11.5px; font-weight: 700; color: var(--text-muted); transition: color var(--duration-base) ease, transform var(--duration-fast) var(--ease-out); white-space: nowrap; }
+.seg button { position: relative; z-index: 1; min-height: 40px; padding: 0 10px; border-radius: var(--radius-full); font-size: 11.5px; font-weight: 700; color: var(--text-muted); transition: color var(--duration-base) ease, background var(--duration-base) ease, transform var(--duration-fast) var(--ease-out); white-space: nowrap; }
 .seg button[aria-pressed="true"] { color: var(--text); }
 .seg button:active { transform: scale(0.94); }
 #igp-1[aria-pressed="true"], #igp-2[aria-pressed="true"] { font-weight: 800; }
@@ -679,10 +679,10 @@ h1.h1--sm { font-size: 24px; }
 .field-sep { height: 1px; background: var(--line); margin: 8px -14px; }
 .repo-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .repo-input {
-  flex: 1; min-width: 0; height: 46px; padding: 0 14px;
+  flex: 1; min-width: 0; height: 52px; padding: 0 16px;
   border: 1px solid var(--line); border-radius: var(--radius-md);
   background: var(--panel-soft); color: var(--text);
-  font: 15px/1.2 "Segoe UI", system-ui, sans-serif; letter-spacing: -0.01em;
+  font: 16px/1.25 "Segoe UI", system-ui, sans-serif; letter-spacing: -0.01em;
 }
 .repo-input::placeholder { color: var(--text-faint); }
 .repo-input:focus { outline: none; border-color: var(--text-muted); }
@@ -1213,8 +1213,8 @@ html[data-local="1"] #server-edit { display: none; }
 .vopt-select > span { margin-bottom: 2px; }
 .brate-chips { display: flex; gap: 8px; }
 .brate {
-  flex: 1; padding: 8px 0; border: 1px solid var(--line); border-radius: var(--radius-sm);
-  background: var(--panel-soft); color: var(--text-muted); font-size: 13px; font-weight: 600;
+  flex: 1; min-height: 44px; padding: 10px 0; border: 1px solid var(--line); border-radius: var(--radius-full);
+  background: var(--panel-soft); color: var(--text-muted); font-size: 13.5px; font-weight: 700;
   cursor: pointer; transition: all var(--duration-fast) var(--ease-out);
 }
 .brate.is-on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
@@ -1553,15 +1553,19 @@ main { will-change: opacity; }
 .file-list.grid .file-thumb, .file-list.grid .file-ic { width: 100%; height: 84px; }
 .file-list.grid .file-thumb { object-fit: cover; border-radius: 10px; }
 .file-list.grid .file-meta { min-width: 0; }
-.file-list.grid .file-name { font-size: 12px; }
+.file-list.grid .file-name { font-size: 12px; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.3; }
 .file-list.grid .file-save, .file-list.grid .file-share, .file-list.grid .file-rename { display: none; }
 .file-list.grid .file-row { position: relative; }
-.file-list.grid .file-del, .file-list.grid .file-fav { position: absolute; top: 4px; background: var(--surface); border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,.28); }
-.file-list.grid .file-del { right: 4px; }
-.file-list.grid .file-fav { right: 40px; }
+.file-list.grid .file-del, .file-list.grid .file-fav { position: absolute; top: 12px; width: 30px; height: 30px; display: grid; place-items: center; background: var(--surface); border-radius: 50%; box-shadow: 0 1px 3px rgba(0,0,0,.28); }
+.file-list.grid .file-del::before, .file-list.grid .file-fav::before { inset: 0; border-radius: 50%; }
+.file-list.grid .file-del { right: 12px; }
+.file-list.grid .file-fav { right: 46px; }
 .file-fav { flex: 0 0 auto; }
 .file-fav.is-on { color: var(--accent); }
 .file-fav.is-on svg path { fill: currentColor; }
+/* grid/list toggle morph - cheap opacity+translate only (no blur: phone GPU) */
+@keyframes file-in { from { opacity: 0; transform: translateY(7px) scale(.98); } to { opacity: 1; transform: none; } }
+.file-list--anim .file-row { animation: file-in .28s var(--ease-out) both; }
 #alt-client { margin-top: 6px; }
 
 /* v4.46.1 design polish: every v4.46 control gets hover + press feedback,
@@ -1602,7 +1606,7 @@ main { will-change: opacity; }
 .night-row { display: flex; gap: 10px; margin-top: 8px; }
 .night-cell { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .night-cell span { font-size: 11.5px; font-weight: 600; color: var(--text-muted); }
-.night-row input, .night-cell input { flex: 1; min-width: 0; height: 44px; }
+.night-row input, .night-cell input { flex: 1; min-width: 0; height: 52px; font-size: 16px; }
 .night-cell input[type="time"] { font-variant-numeric: tabular-nums; }
 .repo-row--stack { flex-direction: column; align-items: stretch; gap: 8px; }
 .repo-row--stack .btn { width: 100%; justify-content: center; }
@@ -1623,7 +1627,7 @@ main { will-change: opacity; }
 .pl-list .picker-row:active { transform: scale(0.99); }
 @media (hover: hover) and (pointer: fine) {
   .brate:hover { border-color: var(--text-muted); }
-  .seg button:hover { color: var(--text); }
+  .seg button:hover { color: var(--text); background: color-mix(in srgb, var(--text) 9%, transparent); }
   .fn-tpl:hover { background: var(--surface-2, rgba(0,0,0,.05)); }
   .hist-retry:hover, .hist-open:hover { filter: brightness(1.07); }
   .hist-row:hover { background: var(--surface-2, rgba(0,0,0,.04)); }
