@@ -25,6 +25,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
+import android.media.AudioManager;
+import android.view.WindowManager;
 import android.provider.MediaStore;
 import android.provider.Settings;
 import android.util.Log;
@@ -164,6 +166,8 @@ public class MainActivity extends Activity {
     // localStorage, so theme / repo / Serper key survive the update.
     private volatile boolean needPurgeSW = false;
     private volatile boolean swPurgeSettled = false;
+    private volatile boolean bootWatchArmed = false;
+    private volatile boolean bootWatchReloaded = false;
     private static final int REQ_IG_LOGIN = 71;
     private FrameLayout rootView;
     private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
@@ -404,6 +408,22 @@ public class MainActivity extends Activity {
                     return;
                 }
                 swPurgeSettled = true;
+                /* Render watchdog: if this load finishes but the page never
+                   reports its first paint (markRendered) within 8s, reload
+                   once — a hung renderer otherwise freezes the home screen
+                   with no recovery short of killing the app. */
+                if (!bootWatchArmed) {
+                    bootWatchArmed = true;
+                    final long renderedAtArm = tRendered;
+                    view.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (renderedAtArm == 0 && tRendered == 0 && !bootWatchReloaded && uiLoaded) {
+                                bootWatchReloaded = true;
+                                view.reload();
+                            }
+                        }
+                    }, 8000);
+                }
                 // The front-end has painted: drop the failure panel if it is up.
                 // UNCONDITIONAL on serverReady — the engine is lazy (cold start)
                 // or already warm (KeepAlive), and either way the flag must
@@ -417,6 +437,22 @@ public class MainActivity extends Activity {
                 view.post(new Runnable() {
                     @Override public void run() { pushInsets(); }
                 });
+            }
+
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                /* Renderer died (OOM on a 4 GB phone, GPU crash): the frozen
+                   last frame otherwise never recovers. Tear down and restart
+                   this activity fresh; the lazy engine re-warms on demand. */
+                try { view.destroy(); } catch (Throwable ignored) {}
+                if (web == view) web = null;
+                try {
+                    Intent restart = new Intent(getIntent());
+                    restart.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(restart);
+                } catch (Throwable ignored) { /* nothing sensible left to do */ }
+                finish();
+                return true;
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -613,9 +649,10 @@ public class MainActivity extends Activity {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
+                    String igFile = prefs().getString("ig_profile_file", "cookies.txt");
                     Python.getInstance()
                           .getModule("mobile_entry")
-                          .callAttr("start", files, nlib, dlPath, webPath, PORT);
+                          .callAttr("start", files, nlib, dlPath, webPath, PORT, igFile);
                 } catch (Throwable t) {
                     bootError = brief(t);
                     bootFailed = true;
@@ -1427,6 +1464,59 @@ public class MainActivity extends Activity {
             }
         }
 
+        /* Player gestures (swipe): brightness + media volume, applied natively
+           because the WebView cannot reach either. */
+        @JavascriptInterface
+        public void setBrightness(final float v) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        WindowManager.LayoutParams lp = getWindow().getAttributes();
+                        lp.screenBrightness = (v < 0) ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                                : Math.max(0.05f, Math.min(1f, v));
+                        getWindow().setAttributes(lp);
+                    } catch (Throwable ignored) {}
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setVolume(final float v01) {
+            try {
+                AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                    int vol = Math.round(Math.max(0f, Math.min(1f, v01)) * max);
+                    am.setStreamVolume(AudioManager.STREAM_MUSIC, vol, 0);
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        /** Instagram cookie profile switch (Settings): remembers the active
+            cookie file for the Java login screens and tells the embedded
+            server to reload cookies from it. */
+        @JavascriptInterface
+        public void setIgProfile(final String file) {
+            final String safe = "cookies2.txt".equals(file) ? "cookies2.txt" : "cookies.txt";
+            prefs().edit().putString("ig_profile_file", safe).apply();
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        HttpURLConnection c = (HttpURLConnection) new URL("http://" + LOCAL + "/api/auth/profile").openConnection();
+                        c.setRequestMethod("POST");
+                        c.setDoOutput(true);
+                        c.setConnectTimeout(3000);
+                        c.setReadTimeout(3000);
+                        OutputStream os = c.getOutputStream();
+                        os.write(("{\"profile\":\"" + (safe.equals("cookies2.txt") ? "2" : "1") + "\"}").getBytes("UTF-8"));
+                        os.close();
+                        c.getResponseCode();
+                        c.disconnect();
+                    } catch (Exception ignored) { /* server may be down; prefs still applied */ }
+                }
+            }, "reel-ig-profile").start();
+        }
+
         /* ---- background keep-alive (v3.5) ---- */
         @JavascriptInterface
         public void startKeepAlive() {
@@ -1677,13 +1767,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void shareFileByName(final String name) {
             if (name == null) return;
-            String clean = name.replace("/", "").replace("..", "");
-            File dir = new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel");
-            File f = new File(dir, clean);
-            if (!f.isFile()) {
-                File alt = new File(new File(getFilesDir(), "reel"), clean);
-                if (alt.isFile()) f = alt; else { toast("Fayl topilmadi"); return; }
-            }
+            String clean = cleanRelName(name);
+            File f = findInDownloads(clean);
+            if (f == null) { toast("Fayl topilmadi"); return; }
             final File file = f;
             runOnUiThread(new Runnable() {
                 @Override public void run() {
@@ -1709,15 +1795,15 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void saveToPhone(final String name) {
             if (name == null) return;
-            String clean = name.replace("/", "").replace("..", "");
-            final File src = new File(new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel"), clean);
-            if (!src.isFile()) { toast("Fayl topilmadi"); return; }
+            final String clean = cleanRelName(name);
+            final File src = findInDownloads(clean);
+            if (src == null) { toast("Fayl topilmadi"); return; }
             new Thread(new Runnable() {
                 @Override public void run() {
                     try {
                         if (Build.VERSION.SDK_INT >= 29) {
                             ContentValues cv = new ContentValues();
-                            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, clean);
+                            cv.put(MediaStore.MediaColumns.DISPLAY_NAME, new File(clean).getName());
                             cv.put(MediaStore.MediaColumns.MIME_TYPE, guessMime(clean));
                             cv.put(MediaStore.MediaColumns.RELATIVE_PATH,
                                     Environment.DIRECTORY_MOVIES + "/Reel");
@@ -1731,7 +1817,7 @@ public class MainActivity extends Activity {
                             File dir = new File(
                                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "Reel");
                             dir.mkdirs();
-                            File dst = new File(dir, clean);
+                            File dst = new File(dir, new File(clean).getName());
                             InputStream in = new java.io.FileInputStream(src);
                             OutputStream out = new FileOutputStream(dst);
                             pump(in, out); out.close(); in.close();
@@ -1752,6 +1838,32 @@ public class MainActivity extends Activity {
             }, "reel-save").start();
         }
 
+        /** Resolve a library name (optionally "Subfolder/file") inside the
+            on-device downloads dir, searching one subfolder level too. */
+        private File findInDownloads(String clean) {
+            File dir = new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel");
+            File direct = new File(dir, clean);
+            if (direct.isFile()) return direct;
+            String base = new File(clean).getName();
+            File[] subs = dir.listFiles();
+            if (subs != null) {
+                for (File s : subs) {
+                    if (s.isDirectory()) {
+                        File c = new File(s, base);
+                        if (c.isFile()) return c;
+                    }
+                }
+            }
+            File alt = new File(new File(getFilesDir(), "reel"), clean);
+            return alt.isFile() ? alt : null;
+        }
+
+        private static String cleanRelName(String name) {
+            String c = name.replace("\\", "/");
+            while (c.startsWith("/")) c = c.substring(1);
+            return c.replace("..", "");
+        }
+
         private String guessMime(String name) {
             String ext = name.contains(".") ? name.substring(name.lastIndexOf('.') + 1).toLowerCase() : "";
             String m = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
@@ -1763,9 +1875,9 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void scanMedia(final String name) {
             if (name == null) return;
-            String clean = name.replace("/", "").replace("..", "");
-            File f = new File(new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel"), clean);
-            if (!f.isFile()) return;
+            String clean = cleanRelName(name);
+            File f = findInDownloads(clean);
+            if (f == null) return;
             try {
                 android.media.MediaScannerConnection.scanFile(MainActivity.this,
                     new String[]{f.getAbsolutePath()}, null, null);

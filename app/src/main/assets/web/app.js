@@ -481,14 +481,17 @@ $("link-form").addEventListener("submit", async (e) => {
       btn.textContent = s >= 12 ? "Tekshirilmoqda… " + s + "s" : "Tekshirilmoqda…";
     }, 1000);
     try {
-      const probe = await api.post("/api/probe", { url });
+      const probe = await api.post("/api/probe", { url, opts: state.altClient ? { altClient: state.altClient } : {} });
       if (tok !== state.probeTok) { clearInterval(tick); return; }
       state.probe = { ...probe, url };
+      state.altClient = null;
       renderVideo();
       show("video");
     } catch (ex) {
       if (tok !== state.probeTok) { clearInterval(tick); return; }
       showErr(err, (ex.network && engineWarming()) ? "● " + warmingMsg() : "✕ " + ex.message);
+      const altBtn = $("alt-client");
+      if (altBtn) altBtn.hidden = !/sign in to confirm|bot|please update|age-restricted/i.test(ex.message || "");
     } finally {
       clearInterval(tick);
       if (tok === state.probeTok) { btn.disabled = false; btn.textContent = orig; }
@@ -885,6 +888,13 @@ function beginJobProgress(jobId, detailLabel) {
    tab with the loading ring, instead of bouncing back to the home analyzer. */
 async function quickDownload(url) {
   if (!url) return;
+  if (mustQueue()) {
+    const qo = {};
+    const ft = store.get("rm.fnTemplate"); if (ft) qo.fnTemplate = ft;
+    const frag = store.get("rm.fragments"); if (frag && ["4", "8", "16"].includes(frag)) qo.fragments = frag;
+    queueDownload(url, store.get("rm.preset") || "720", qo, "");
+    return;
+  }
   try {
     const preset = store.get("rm.preset") || "720";
     const { jobId } = await api.post("/api/download", { url, preset, opts: {} });
@@ -966,6 +976,49 @@ $("url").addEventListener("focus", () => {
 });
 if ($("src-chip")) $("src-chip").addEventListener("click", () => toggleSlashPicker());
 
+let _sizeTok = 0;
+async function fetchSize(preset) {
+  const vs = $("v-size"); if (!vs) return;
+  const tok = ++_sizeTok;
+  const p = state.probe;
+  if (!p || !preset) { vs.hidden = true; return; }
+  vs.hidden = true;
+  try {
+    const r = await api.post("/api/size", { url: p.url, preset });
+    if (tok !== _sizeTok || !r.bytes) return;
+    const big = r.bytes > 150 * 1048576;
+    vs.textContent = "Taxminan ~" + fmtBytes(r.bytes) + (big ? " — katta fayl" : "");
+    vs.classList.toggle("warn", big);
+    vs.hidden = false;
+  } catch {}
+}
+function maybeAutoAccent(src) {
+  if (store.get("rm.accentauto") !== "1" || !src) return;
+  try {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      try {
+        const c = document.createElement("canvas"); c.width = 16; c.height = 9;
+        const ctx = c.getContext("2d", { willReadFrequently: true });
+        ctx.drawImage(img, 0, 0, 16, 9);
+        const d = ctx.getImageData(0, 0, 16, 9).data;
+        let r = 0, g = 0, b = 0, n = 0;
+        for (let i = 0; i < d.length; i += 16) { r += d[i]; g += d[i + 1]; b += d[i + 2]; n++; }
+        if (!n) return;
+        r = Math.round(r / n); g = Math.round(g / n); b = Math.round(b / n);
+        const root = document.documentElement;
+        root.style.setProperty("--accent", `rgb(${r},${g},${b})`);
+        root.style.setProperty("--accent-muted", `rgba(${r},${g},${b},0.18)`);
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        root.style.setProperty("--on-accent", lum > 0.6 ? "#16161d" : "#ffffff");
+      } catch {}
+    };
+    img.onerror = () => {};
+    img.src = src;
+  } catch {}
+}
+
 function renderVideo() {
   const p = state.probe;
   $("v-title").textContent = p.title || "(nomsiz)";
@@ -982,6 +1035,10 @@ function renderVideo() {
   else { thumb.removeAttribute("src"); thumb.alt = ""; }
   const plRow = $("opt-playlist-row");
   if (plRow) { plRow.hidden = !p.isPlaylist; if (!p.isPlaylist) $("opt-playlist").checked = false; }
+  const plBtn = $("pl-open");
+  if (plBtn) { plBtn.hidden = !p.isPlaylist; plBtn.textContent = "Ro'yxatdan tanlash" + (p.nEntries ? ` (${p.nEntries})` : ""); }
+  const comboBtn = $("combo-start");
+  if (comboBtn) comboBtn.hidden = !(p.heights && p.heights.length);
   state.formatId = "";
   if ($("fmt-list")) { $("fmt-list").hidden = true; $("fmt-list").textContent = ""; }
 
@@ -1033,6 +1090,7 @@ function renderVideo() {
     // audio bitrate only makes sense for an audio target
     const brateRow = $("opt-brate-row");
     if (brateRow) brateRow.hidden = !audioPreset;
+    fetchSize(active);
   };
   for (const o of vOpts) {
     const b = document.createElement("button");
@@ -1065,8 +1123,16 @@ function renderVideo() {
   }
   paint();
   $("start").disabled = false;
+  maybeAutoAccent(p.thumbnail);
 }
 $("video-back").addEventListener("click", () => { state.probeTok += 1; show("home"); });
+
+if ($("alt-client")) $("alt-client").addEventListener("click", () => {
+  state.altClient = "ios";
+  $("alt-client").hidden = true;
+  const f = $("link-form");
+  if (f) f.requestSubmit();
+});
 
 /* ---------- v3.0 download options ---------- */
 function buildOpts() {
@@ -1077,6 +1143,9 @@ function buildOpts() {
   if ($("opt-h264") && $("opt-h264").checked) o.prefer_h264 = true;
   if ($("opt-loud") && $("opt-loud").checked) o.loudnorm = true;
   if ($("opt-playlist") && $("opt-playlist").checked) o.playlist = true;
+  if (state.altClient) o.altClient = state.altClient;
+  const ft = store.get("rm.fnTemplate"); if (ft) o.fnTemplate = ft;
+  const frag = store.get("rm.fragments"); if (frag && ["4", "8", "16"].includes(frag)) o.fragments = frag;
   if (state.formatId) o.format = state.formatId;
   const br = document.querySelector("#brate-chips .brate.is-on");
   if (br && ["mp3", "m4a"].includes(state.preset)) o.audio_bitrate = br.dataset.br;
@@ -1140,6 +1209,12 @@ $("start").addEventListener("click", async () => {
   $("start").blur(); // no lingering focus ring on the action button
   $("start").disabled = true; // one job per tap
   wakeEngine();
+  if (mustQueue()) {
+    queueDownload(state.probe.url, state.preset, buildOpts(), state.probe.title);
+    $("start").disabled = false;
+    show("home");
+    return;
+  }
   try {
     const { jobId } = await api.post("/api/download", { url: p.url, preset: state.preset, opts: buildOpts() });
     beginJobProgress(jobId, state.preset.toUpperCase());
@@ -1261,6 +1336,7 @@ function startPolling() {
       finishJob();
       const file = s.file || "";
       try { if (window.ReelBridge && ReelBridge.scanMedia && file) ReelBridge.scanMedia(file); } catch { /* no scanner */ }
+      maybeAutoGallery(file);
       if (!file) { toast("✕ Fayl yo‘li yo‘q"); show("video"); return; }
       state.lastMedia = {
         src: "/media/" + encodeURIComponent(file),
@@ -1355,6 +1431,7 @@ function capWrite(items) {
   store.set(CAP_KEY, JSON.stringify(items.map((it) => ({
     url: it.url, title: it.title, thumb: it.thumb, heights: it.heights,
     video: it.video, audio: it.audio, jobId: it.jobId, status: it.status,
+    opts: it.opts || {}, retries: it.retries || 0,
     ts: it.ts || Date.now(),
   }))));
 }
@@ -1380,6 +1457,7 @@ function capRestore() {
       heights: Array.isArray(x.heights) ? x.heights.map(String) : [],
       video: x.video ?? null, audio: x.audio ?? null,
       jobId: x.jobId || null, status: x.status || "ready",
+      opts: (x.opts && typeof x.opts === "object") ? x.opts : {}, retries: x.retries || 0,
       ts: Number(x.ts) || now,
       detail: "", pct: null, file: "", error: "",
     }));
@@ -1419,7 +1497,9 @@ async function syncServerJobs() {
   } catch { /* server not reachable yet */ }
 }
 // Coming back from Instagram without a reload should still pick up overlay jobs.
-document.addEventListener("visibilitychange", () => { if (!document.hidden) { syncServerJobs(); refreshIgStatus(); } });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) { syncServerJobs(); refreshIgStatus(); maybeWakeClipboard(); flushNetQueue(); }
+});
 
 function capStatusText(it) {
   switch (it.status) {
@@ -1466,7 +1546,7 @@ function renderCap() {
       x.type = "button";
       x.className = "cap-remove";
       x.setAttribute("aria-label", "Ro‘yxatdan olib tashlash");
-      x.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+      x.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.8 7V5.4A1.9 1.9 0 0 1 11.7 3.5h.6a1.9 1.9 0 0 1 1.9 1.9V7"/><path d="M6.7 7l.7 11.2A2.1 2.1 0 0 0 9.5 20.2h5a2.1 2.1 0 0 0 2.1-2L17.3 7"/><path d="M10 11v5M14 11v5"/></svg>';
       x.addEventListener("click", () => {
         state.batch = state.batch.filter((o) => o !== it);
         if (!state.batch.length) state.capAsk = false;
@@ -1649,6 +1729,174 @@ async function capAdd() {
   }
 }
 
+/* ---------- v4.46: offline queue, sheets, playlist picker, combo ---------- */
+function isCellular() {
+  try { const c = navigator.connection; return !!(c && c.type === "cellular"); } catch { return false; }
+}
+function mustQueue() {
+  return !navigator.onLine || (store.get("rm.wifionly") === "1" && isCellular());
+}
+function netQueue() {
+  try { const q = JSON.parse(store.get("rm.netqueue") || "[]"); return Array.isArray(q) ? q : []; } catch { return []; }
+}
+function queueDownload(url, preset, opts, title, quiet) {
+  const q = netQueue();
+  q.push({ url, preset, opts: opts || {}, title: title || url, ts: Date.now() });
+  store.set("rm.netqueue", JSON.stringify(q.slice(-20)));
+  if (!quiet) toast("● Navbatga qo'yildi — tarmoq qaytgach boshlanadi");
+}
+function flushNetQueue() {
+  if (!navigator.onLine) return;
+  const q = netQueue();
+  if (!q.length) return;
+  store.set("rm.netqueue", "[]");
+  let added = 0;
+  for (const it of q) {
+    if (!it.url || state.batch.some((b) => b.url === it.url && CAP_ACTIVE.includes(b.status))) continue;
+    const isAudio = ["mp3", "m4a"].includes(it.preset);
+    state.batch.push({
+      id: ++capSeq, url: it.url, title: it.title || it.url, thumb: "", heights: [],
+      video: isAudio ? null : (it.preset || "best"), audio: isAudio ? it.preset : null,
+      jobId: null, status: "ready", ts: Date.now(), detail: "", pct: null, file: "", error: "",
+      opts: it.opts || {},
+    });
+    added++;
+  }
+  if (added) { capSave(); renderCap(); capChrome(); capStart().catch(() => {}); }
+}
+window.addEventListener("online", () => flushNetQueue());
+
+function maybeAutoGallery(file) {
+  if (!file || store.get("rm.autogallery") !== "1" || !isLocal()) return;
+  try { if (window.ReelBridge && ReelBridge.saveToPhone) ReelBridge.saveToPhone(file.split("/").pop()); } catch {}
+}
+function openSheetEl(el) {
+  if (!el) return;
+  el.hidden = false;
+  $("sheet-scrim").hidden = false;
+}
+function closeSheetEl(el) {
+  if (!el) return;
+  el.hidden = true;
+  if ($("playlist-sheet").hidden && $("history-sheet").hidden && $("cap-sheet").hidden && $("player").hidden) {
+    $("sheet-scrim").hidden = true;
+  }
+}
+
+let plSel = new Set();
+const plTitles = {};
+if ($("pl-open")) $("pl-open").addEventListener("click", async () => {
+  const p = state.probe; if (!p) return;
+  openSheetEl($("playlist-sheet"));
+  const list = $("pl-list");
+  list.textContent = "Yuklanmoqda…";
+  plSel = new Set();
+  $("pl-go").textContent = "Yuklash";
+  try {
+    const r = await api.post("/api/playlist", { url: p.url });
+    $("pl-title").textContent = r.title || p.title || "Playlist";
+    list.textContent = "";
+    for (const e of (r.entries || [])) {
+      plTitles[e.i] = e.title || "";
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "picker-row";
+      b.innerHTML = `<b>${esc(String(e.i))}.</b><span>${esc(e.title || "")}</span><small>${e.duration ? fmtDur(e.duration) : ""}</small>`;
+      b.addEventListener("click", () => {
+        if (plSel.has(e.i)) { plSel.delete(e.i); b.classList.remove("is-on"); }
+        else { plSel.add(e.i); b.classList.add("is-on"); }
+        $("pl-go").textContent = plSel.size ? `Yuklash (${plSel.size})` : "Yuklash";
+      });
+      list.appendChild(b);
+    }
+    if (!r.entries || !r.entries.length) list.textContent = "Elementlar topilmadi";
+  } catch (ex) { list.textContent = "✕ " + ex.message; }
+});
+if ($("pl-cancel")) $("pl-cancel").addEventListener("click", () => closeSheetEl($("playlist-sheet")));
+if ($("pl-go")) $("pl-go").addEventListener("click", async () => {
+  if (!plSel.size) { toast("○ Element tanlanmadi"); return; }
+  const p = state.probe; if (!p) return;
+  const base = buildOpts();
+  delete base.playlist;
+  const vp = (state.preset && !["mp3", "m4a"].includes(state.preset)) ? state.preset : "720";
+  for (const i of [...plSel].sort((a, b) => a - b)) {
+    state.batch.push({
+      id: ++capSeq, url: p.url, title: plTitles[i] || p.title || p.url, thumb: p.thumbnail || "",
+      heights: [], video: vp, audio: null, jobId: null, status: "ready", ts: Date.now(),
+      detail: "", pct: null, file: "", error: "", opts: { ...base, playlistItem: i },
+    });
+  }
+  closeSheetEl($("playlist-sheet"));
+  capSave(); renderCap(); capChrome();
+  await capStart();
+});
+
+async function comboGif(file) {
+  try {
+    toast("● GIF yasilmoqda…");
+    const r = await api.post("/api/gif", { file, mode: "smart", dur: 5 });
+    if (r.ok) { toast("✓ Video + Audio + GIF tayyor"); state.libCache = {}; loadLibrary(); }
+    else toast("✕ GIF: " + (r.error || "xato"));
+  } catch (ex) { toast("✕ GIF: " + ex.message); }
+}
+if ($("combo-start")) $("combo-start").addEventListener("click", async () => {
+  const p = state.probe; if (!p) return;
+  if (mustQueue()) { queueDownload(p.url, state.preset, buildOpts(), p.title); return; }
+  const base = buildOpts();
+  const vp = (state.preset && !["mp3", "m4a"].includes(state.preset)) ? state.preset : "720";
+  const mk = (video, audio, opts) => ({
+    id: ++capSeq, url: p.url, title: p.title || p.url, thumb: p.thumbnail || "", heights: [],
+    video, audio, jobId: null, status: "ready", ts: Date.now(), detail: "", pct: null,
+    file: "", error: "", opts,
+  });
+  const vItem = mk(vp, null, { ...base });
+  vItem.gifFor = true;
+  state.batch.push(vItem, mk(null, "mp3", { ...base, audio_bitrate: "256" }));
+  capSave(); renderCap(); capChrome();
+  await capStart();
+});
+
+async function loadHistory() {
+  const list = $("history-list"); if (!list) return;
+  list.textContent = "Yuklanmoqda…";
+  try {
+    const r = await api.get("/api/history");
+    const rows = r.rows || [];
+    list.textContent = "";
+    if (!rows.length) { list.textContent = "Tarix bo‘sh"; return; }
+    for (const row of rows) {
+      const div = document.createElement("div");
+      div.className = "hist-row";
+      const ok = row.status === "ok";
+      const name = row.filepath ? String(row.filepath).split(/[\\/]/).pop() : (row.title || row.url || "?");
+      div.innerHTML = `<div class="hist-meta"><b>${esc(name)}</b><small>${esc(row.status || "")} · ${esc(row.preset || "")}</small></div>`;
+      if (!ok && row.url) {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn btn--secondary btn--mini hist-retry"; b.textContent = "Qayta";
+        b.addEventListener("click", async () => {
+          try {
+            const { jobId } = await api.post("/api/download", { url: row.url, preset: row.preset || "best", opts: {} });
+            closeSheetEl($("history-sheet"));
+            beginJobProgress(jobId, "");
+          } catch (ex) { toast("✕ " + ex.message); }
+        });
+        div.appendChild(b);
+      } else if (ok && row.filepath) {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "btn btn--secondary btn--mini hist-open"; b.textContent = "Ochish";
+        const fn = String(row.filepath).split(/[\\/]/).pop();
+        b.addEventListener("click", () => {
+          closeSheetEl($("history-sheet"));
+          openPlayer("/media/" + encodeURIComponent(fn), fn, /\.(mp3|m4a|aac|flac|ogg|opus|wav)$/i.test(fn));
+        });
+        div.appendChild(b);
+      }
+      list.appendChild(div);
+    }
+  } catch (ex) { list.textContent = "✕ " + ex.message; }
+}
+if ($("jobs-history")) $("jobs-history").addEventListener("click", () => { openSheetEl($("history-sheet")); loadHistory(); });
+if ($("history-close")) $("history-close").addEventListener("click", () => closeSheetEl($("history-sheet")));
+
 async function capStart() {
   if (state.batchActive) return;
   state.capAsk = false;
@@ -1671,6 +1919,13 @@ async function capStart() {
       closeCap();
       askClose();
     }
+    return;
+  }
+  if (mustQueue()) {
+    for (const it of picked) queueDownload(it.url, capTarget(it), it.opts || {}, it.title, true);
+    state.batch = state.batch.filter((x) => !picked.includes(x));
+    capSave(); renderCap(); capChrome();
+    toast("● Tarmoq/Wi-Fi yo'q — " + picked.length + " ta havola navbatga qo'yildi");
     return;
   }
   $("cap-start").disabled = true;
@@ -1748,7 +2003,11 @@ function startBatchPolling() {
           it.detail = (s.total ? `${fmtBytes(s.downloaded)}/${fmtBytes(s.total)}` : fmtBytes(s.downloaded)) +
             (s.speed ? ` · ${fmtBytes(s.speed)}/s` : "");
         } else if (s.status === "processing") { it.status = "processing"; it.pct = 99; }
-        else if (s.status === "done") { it.status = "done"; it.pct = 100; it.file = s.file || ""; }
+        else if (s.status === "done") {
+          it.status = "done"; it.pct = 100; it.file = s.file || "";
+          maybeAutoGallery(it.file);
+          if (it.gifFor && it.file) { it.gifFor = false; const f = it.file; setTimeout(() => comboGif(f), 400); }
+        }
         else if (s.status === "cancelled" || s.status === "error") {
           it.status = s.status; it.pct = null; it.error = s.error || "";
         }
@@ -1777,6 +2036,7 @@ async function capReattach() {
   const live = state.batch.filter((it) => it.jobId && CAP_ACTIVE.includes(it.status));
   if (!live.length) return;
   let stillAlive = false;
+  const restartList = [];
   for (const it of live) {
     try {
       const s = await api.get("/api/progress?job=" + it.jobId);
@@ -1788,13 +2048,25 @@ async function capReattach() {
          the queue, where one tap downloads a video that may already be in the
          library. Any other failure is a dropped packet: keep waiting, retry. */
       if (ex && ex.status === 404) {
-        it.jobId = null;
-        it.status = "error";
-        it.error = "Yuklash uzilgan (server qayta ishga tushgan) — kerak bo'lsa qayta boshlang";
+        if ((it.retries || 0) < 2 && capTarget(it)) {
+          /* Server restarted (update / process death) but the download can
+             simply start over — continuedl resumes the .part file. */
+          it.retries = (it.retries || 0) + 1;
+          it.jobId = null; it.status = "ready"; it.error = ""; it.pct = null;
+          restartList.push(it);
+        } else {
+          it.jobId = null;
+          it.status = "error";
+          it.error = "Yuklash uzilgan (server qayta ishga tushgan) — kerak bo'lsa qayta boshlang";
+        }
       } else {
         stillAlive = true;
       }
     }
+  }
+  if (restartList.length) {
+    capSave(); renderCap(); capChrome();
+    capStart().catch(() => {});
   }
   if (!stillAlive) { capSave(); return; }
   state.batchActive = true;
@@ -1845,6 +2117,46 @@ function askClose() {
       read as "the deleted video came back");
    2. a delete invalidates the cache, so a file can never be repainted from
       memory after it is gone. */
+/* ---------- v4.46 library extras: plays / favorites / positions ---------- */
+function playsMap() {
+  if (!state._plays) { try { state._plays = JSON.parse(store.get("rm.plays") || "{}") || {}; } catch { state._plays = {}; } }
+  return state._plays;
+}
+function bumpPlay(name) {
+  if (!name) return;
+  const m = playsMap();
+  m[name] = (m[name] || 0) + 1;
+  state._plays = m;
+  try { store.set("rm.plays", JSON.stringify(m)); } catch {}
+}
+function favSet() {
+  if (!state._favs) { try { state._favs = new Set(JSON.parse(store.get("rm.favs") || "[]")); } catch { state._favs = new Set(); } }
+  return state._favs;
+}
+function toggleFav(name, row) {
+  const s = favSet();
+  if (s.has(name)) s.delete(name); else s.add(name);
+  state._favs = s;
+  try { store.set("rm.favs", JSON.stringify([...s])); } catch {}
+  buzz(8);
+  if (row) { const b = row.querySelector(".file-fav"); if (b) b.classList.toggle("is-on", s.has(name)); }
+  paintFavMenu();
+}
+function posMap() {
+  if (!state._pos) { try { state._pos = JSON.parse(store.get("rm.pos") || "{}") || {}; } catch { state._pos = {}; } }
+  return state._pos;
+}
+function savePos() {
+  const el = P.el; if (!el || !P.name) return;
+  try {
+    const m = posMap(); const t = el.currentTime || 0; const d = el.duration || 0;
+    if (el.ended || (d > 0 && d - t < 4)) delete m[P.name];
+    else if (t > 2) m[P.name] = Math.floor(t);
+    state._pos = m;
+    store.set("rm.pos", JSON.stringify(m));
+  } catch {}
+}
+
 function paintFiles(list, files) {
   const IMG_RE = /\.(jpe?g|png|webp|gif|bmp|heic|avif|tiff)$/i;
   const AUD_RE = /\.(mp3|m4a|aac|flac|ogg|opus|wav|wma)$/i;
@@ -1852,9 +2164,12 @@ function paintFiles(list, files) {
   const q = (state.libQuery || "").trim().toLowerCase();
   let shown = q ? files.filter((f) => f.name.toLowerCase().includes(q)) : files.slice();
   const sort = state.libSort || "date";
+  const plays = playsMap(); const favs = favSet();
   shown.sort((a, b) =>
     sort === "size" ? b.size - a.size :
     sort === "name" ? a.name.localeCompare(b.name) :
+    sort === "plays" ? (plays[b.name] || 0) - (plays[a.name] || 0) || b.modifiedAt - a.modifiedAt :
+    sort === "fav" ? (favs.has(b.name) ? 1 : 0) - (favs.has(a.name) ? 1 : 0) || b.modifiedAt - a.modifiedAt :
     b.modifiedAt - a.modifiedAt);
   const sel = state.selected || (state.selected = new Set());
   const selectMode = !!state.selectMode;
@@ -1874,17 +2189,20 @@ function paintFiles(list, files) {
           : `<img class="file-thumb" loading="lazy" alt="" onerror="this.style.display='none'" src="/api/thumb?file=${encodeURIComponent(f.name)}">` +
             (fImg ? "" : `<span class="file-ic-play" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg></span>`)}</span>` +
         `<span class="file-meta"><span class="file-name">${esc(f.name)}</span>` +
-        `<span class="file-sub">${esc((f.extension || "").toUpperCase())} \u00b7 ${fmtBytes(f.size)}${f.dup ? '<span class="dup-tag">takror</span>' : ""}</span></span></button>` +
+        `<span class="file-sub">${esc((f.extension || "").toUpperCase())} \u00b7 ${fmtBytes(f.size)}${plays[f.name] ? ` · ${plays[f.name]} ko'rilgan` : ""}${f.dup ? '<span class="dup-tag">takror</span>' : ""}</span></span></button>` +
+        `<button class="file-fav${favs.has(f.name) ? " is-on" : ""}" type="button" aria-label="Sevimli"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.8 1-5.8L3.5 9.8l5.9-.9Z"/></svg></button>` +
         `<button class="file-save" type="button" aria-label="${isLocal() ? "Telefonga saqlash" : "Telefonga saqlash"}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></button>` +
         `<button class="file-share" type="button" aria-label="Ulashish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="2.4"/><circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="19" r="2.4"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/></svg></button>` +
         `<button class="file-rename" type="button" aria-label="Nomini o‘zgartirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>` +
-        `<button class="file-del" type="button" aria-label="O\u2018chirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.5 7V5.6A1.6 1.6 0 0 1 11.1 4h1.8A1.6 1.6 0 0 1 14.5 5.6V7"/><path d="M6.6 7l.8 11a1.9 1.9 0 0 0 1.9 1.7h6a1.9 1.9 0 0 0 1.9-1.7l.8-11"/><path d="M10.3 11v5.4M13.7 11v5.4"/></svg></button>`;
+        `<button class="file-del" type="button" aria-label="O\u2018chirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.8 7V5.4A1.9 1.9 0 0 1 11.7 3.5h.6a1.9 1.9 0 0 1 1.9 1.9V7"/><path d="M6.7 7l.7 11.2A2.1 2.1 0 0 0 9.5 20.2h5a2.1 2.1 0 0 0 2.1-2L17.3 7"/><path d="M10 11v5M14 11v5"/></svg></button>`;
     const src = "/media/" + encodeURIComponent(f.name);
     row.querySelector(".file-main").addEventListener("click", () => {
       if (selectMode) { toggleSelect(f.name, row); return; }
+      bumpPlay(f.name);
       if (fImg) { openMediaPreview(f.name, f.name); return; }
       openPlayer(src, f.name, fAud);
     });
+    row.querySelector(".file-fav").addEventListener("click", (e) => { e.stopPropagation(); toggleFav(f.name, row); });
     if (selectMode) row.addEventListener("click", (e) => {
       if (e.target.closest(".file-main")) return; // handled above
       toggleSelect(f.name, row);
@@ -1963,6 +2281,7 @@ function paintFiles(list, files) {
     list.appendChild(row);
   }
   list.classList.toggle("select-mode", selectMode);
+  list.classList.toggle("grid", !!state.libGrid);
   state._shown = shown.map((f) => f.name);
   $("lib-count").textContent = String(shown.length);
   $("lib-empty").hidden = shown.length > 0;
@@ -1997,14 +2316,25 @@ $("lib-query").addEventListener("input", (e) => {
   if (state.libCache[kind]) paintFiles($("file-list"), state.libCache[kind]);
 });
 $("lib-sort").addEventListener("click", () => {
-  const order = ["date", "size", "name"];
-  const labels = { date: "Sana", size: "Hajm", name: "Nom" };
+  const order = ["date", "size", "name", "plays", "fav"];
+  const labels = { date: "Sana", size: "Hajm", name: "Nom", plays: "Ko'rilgan", fav: "Sevimli" };
   state.libSort = order[(order.indexOf(state.libSort || "date") + 1) % order.length];
   $("lib-sort-label").textContent = labels[state.libSort];
   const kind = state.libKind;
   if (state.libCache[kind]) paintFiles($("file-list"), state.libCache[kind]);
 });
 $("lib-select").addEventListener("click", () => setSelectMode(!state.selectMode));
+if ($("lib-grid")) {
+  state.libGrid = store.get("rm.libgrid") === "1";
+  $("lib-grid").setAttribute("aria-pressed", String(state.libGrid));
+  $("lib-grid").addEventListener("click", () => {
+    state.libGrid = !state.libGrid;
+    store.set("rm.libgrid", state.libGrid ? "1" : "0");
+    $("lib-grid").setAttribute("aria-pressed", String(state.libGrid));
+    const kind = state.libKind;
+    if (state.libCache[kind]) paintFiles($("file-list"), state.libCache[kind]);
+  });
+}
 if ($("lib-dedupe")) $("lib-dedupe").addEventListener("click", () => {
   askConfirm({
     title: "Takrorlarni tozalash", name: "Bir xil fayllar",
@@ -2432,7 +2762,11 @@ function openPlayer(src, name, isAudio) {
   P.el = el;
   el.src = src;
   pBind(el);
+  bumpPlay(name);
+  const savedPos = posMap()[name];
+  if (savedPos > 2) el.addEventListener("loadedmetadata", () => { try { el.currentTime = savedPos; } catch {} }, { once: true });
   setSpeed(1);
+  paintFavMenu();
   $("pm-pip").hidden = isAudio || !pipTier();
   const ext = (src.split(".").pop() || "").split("?")[0].toLowerCase();
   const mime = MIME_BY_EXT[ext];
@@ -2472,6 +2806,8 @@ function closePlayer() {
     return;
   }
   closeDocPip();
+  savePos();
+  clearSleep();
   pUnbind(P.el);
   v.pause(); a.pause();
   v.removeAttribute("src"); a.removeAttribute("src");
@@ -2491,16 +2827,60 @@ function closePlayer() {
   if (lastFocus && lastFocus.focus) lastFocus.focus();
 }
 $("player-close").addEventListener("click", closePlayer);
+document.addEventListener("visibilitychange", () => { if (document.hidden) savePos(); });
 $("c-play").addEventListener("click", pToggle);
 /* tap the picture itself to play/pause (YouTube-style); the control bar and the
    overflow menu opt out, and an open menu swallows the tap so a long-press that
    raised it does not also flip playback */
 $("stage").addEventListener("click", (e) => {
+  if (window.__suppressTap) { window.__suppressTap = false; return; }
   if (!$("pmenu").hidden) return;
   if (e.target.closest(".ctrl") ||
       e.target.closest(".pmenu") || $("player-fallback").classList.contains("on")) return;
   pToggle();
 });
+/* stage gestures: double-tap sides seek ±10s; vertical swipe on the left
+   half = screen brightness, right half = system volume (native bridge). */
+let gT0 = 0, gX = 0, gY = 0, gMode = null, gBase = 0, lastTap = 0, lastTapRight = false;
+$("stage").addEventListener("touchstart", (e) => {
+  if (e.target.closest(".ctrl") || e.target.closest(".pmenu")) return;
+  const t = e.changedTouches[0]; if (!t) return;
+  gT0 = performance.now(); gX = t.clientX; gY = t.clientY; gMode = null;
+}, { passive: true });
+$("stage").addEventListener("touchmove", (e) => {
+  if (e.target.closest(".ctrl") || e.target.closest(".pmenu")) return;
+  const t = e.changedTouches[0]; if (!t) return;
+  const dx = t.clientX - gX, dy = t.clientY - gY;
+  if (!gMode && Math.abs(dy) > 55 && Math.abs(dy) > Math.abs(dx)) {
+    const w = window.innerWidth || 1;
+    gMode = (gX < w / 2) ? "bright" : "vol";
+    gBase = gMode === "vol" ? (state.sysVol ?? 0.7) : (state.sysBright ?? 0.5);
+  }
+  if (gMode) {
+    e.preventDefault();
+    const v = Math.max(0, Math.min(1, gBase + (gY - t.clientY) / 280));
+    try {
+      if (gMode === "vol") { state.sysVol = v; if (window.ReelBridge && ReelBridge.setVolume) ReelBridge.setVolume(v); }
+      else { state.sysBright = v; if (window.ReelBridge && ReelBridge.setBrightness) ReelBridge.setBrightness(v); }
+    } catch {}
+  }
+}, { passive: false });
+$("stage").addEventListener("touchend", () => {
+  const wasSwipe = !!gMode;
+  gMode = null;
+  if (wasSwipe) { window.__suppressTap = true; setTimeout(() => { window.__suppressTap = false; }, 450); return; }
+  if (performance.now() - gT0 > 280) return;
+  const w = window.innerWidth || 1;
+  const right = gX > w / 2;
+  const now = performance.now();
+  if (now - lastTap < 320 && right === lastTapRight && P.el) {
+    try { P.el.currentTime = Math.max(0, (P.el.currentTime || 0) + (right ? 10 : -10)); } catch {}
+    window.__suppressTap = true;
+    setTimeout(() => { window.__suppressTap = false; }, 450);
+    lastTap = 0;
+  } else { lastTap = now; lastTapRight = right; }
+}, { passive: true });
+
 $("c-vol").addEventListener("click", () => { const el = P.el; if (el) { el.muted = !el.muted; pSync(); } });
 $("c-full").addEventListener("click", () => {
   const stage = $("stage");
@@ -2537,6 +2917,46 @@ $("pm-pip").addEventListener("click", () => {
   if (tier === "shell") { reportVideoState(); try { ReelBridge.enterPip(); } catch { /* no PiP */ } return; }
   if (tier === "document") { openDocPip(v).catch(() => toast("PiP oynasi ochilmadi")); return; }
   if (tier === "video") v.requestPictureInPicture().catch(() => {});
+});
+
+/* ---------- v4.46 player extras: favorite + sleep timer ---------- */
+let sleepTimer = null;
+function clearSleep() {
+  if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null; }
+  state.sleepMin = 0;
+  const l = $("pm-sleep-label"); if (l) l.textContent = "Uyqu taymeri: o‘chiq";
+}
+function paintFavMenu() {
+  const b = $("pm-fav"); if (!b) return;
+  const on = !!(P.name && favSet().has(P.name));
+  b.setAttribute("aria-pressed", String(on));
+  const sp = b.querySelector("span");
+  if (sp) sp.textContent = on ? "Sevimlilarda ✓" : "Sevimlilarga qo‘shish";
+}
+if ($("pm-fav")) $("pm-fav").addEventListener("click", () => {
+  if (P.name) {
+    toggleFav(P.name, null);
+    const kind = state.libKind;
+    if (state.libCache[kind]) paintFiles($("file-list"), state.libCache[kind]);
+  }
+  closeMenu();
+});
+if ($("pm-sleep")) $("pm-sleep").addEventListener("click", () => {
+  const opts = [0, 15, 30, 60];
+  const next = opts[(opts.indexOf(state.sleepMin || 0) + 1) % opts.length];
+  state.sleepMin = next;
+  if (sleepTimer) { clearTimeout(sleepTimer); sleepTimer = null; }
+  const l = $("pm-sleep-label");
+  if (l) l.textContent = next ? ("Uyqu taymeri: " + next + " daq") : "Uyqu taymeri: o‘chiq";
+  if (next) {
+    sleepTimer = setTimeout(() => {
+      try { if (P.el) P.el.pause(); } catch {}
+      toast("● Uyqu taymeri — video to'xtadi");
+      clearSleep();
+    }, next * 60000);
+    toast("● Uyqu taymeri: " + next + " daq");
+  }
+  closeMenu();
 });
 
 /* ---------- v3.1 media ops: frame, gif, A-B loop ---------- */
@@ -2588,6 +3008,7 @@ if ($("pm-scale")) $("pm-scale").addEventListener("click", () => runConvert("sca
 
 /* ---------- media preview sheet (v3.2) ---------- */
 function openMediaPreview(name, title) {
+  bumpPlay(name);
   state.mediaPreview = name;
   $("media-title").textContent = title || "Natija";
   const img = $("media-img");
@@ -3221,6 +3642,196 @@ function applyAccent(name) {
 }
 document.querySelectorAll(".accent-dot").forEach((d) => d.addEventListener("click", () => applyAccent(d.dataset.acc)));
 
+/* ---------- v4.46 settings extras: storage, switches, profiles, backup ---------- */
+function wireSwitch(id, key, onChange) {
+  const el = $(id); if (!el) return;
+  const paint = () => el.setAttribute("aria-checked", String(store.get(key) === "1"));
+  paint();
+  el.addEventListener("click", () => {
+    const on = store.get(key) !== "1";
+    store.set(key, on ? "1" : "0");
+    paint();
+    buzz(8);
+    if (onChange) onChange(on);
+  });
+}
+wireSwitch("sw-autogallery", "rm.autogallery");
+wireSwitch("sw-wifionly", "rm.wifionly");
+wireSwitch("sw-accentauto", "rm.accentauto", (on) => { if (!on) applyAccent(store.get("rm.accent") || "default"); });
+
+if ($("frag-chips")) {
+  const paintFrag = () => {
+    const cur = store.get("rm.fragments") || "4";
+    document.querySelectorAll("#frag-chips .brate").forEach((b) => b.classList.toggle("is-on", b.dataset.frag === cur));
+  };
+  paintFrag();
+  document.querySelectorAll("#frag-chips .brate").forEach((b) => b.addEventListener("click", () => {
+    store.set("rm.fragments", b.dataset.frag);
+    paintFrag();
+    toast("● Fragmentlar: " + b.dataset.frag);
+  }));
+}
+if ($("fn-template")) {
+  $("fn-template").value = store.get("rm.fnTemplate") || "";
+  $("fn-template").addEventListener("input", (e) => store.set("rm.fnTemplate", e.target.value.trim()));
+  document.querySelectorAll(".fn-tpl").forEach((b) => b.addEventListener("click", () => {
+    $("fn-template").value = b.dataset.tpl;
+    store.set("rm.fnTemplate", b.dataset.tpl);
+    toast("● Shablon saqlandi");
+  }));
+}
+
+function paintIgProfile() {
+  const p = store.get("rm.igprofile") || "1";
+  if ($("igp-1")) $("igp-1").setAttribute("aria-pressed", String(p === "1"));
+  if ($("igp-2")) $("igp-2").setAttribute("aria-pressed", String(p === "2"));
+}
+function setIgProfile(p) {
+  store.set("rm.igprofile", p);
+  paintIgProfile();
+  const file = p === "2" ? "cookies2.txt" : "cookies.txt";
+  try { if (window.ReelBridge && ReelBridge.setIgProfile) ReelBridge.setIgProfile(file); } catch {}
+  api.post("/api/auth/profile", { profile: p }).catch(() => {});
+  refreshIgStatus();
+  toast("● Instagram profili: " + p);
+}
+if ($("igp-1")) $("igp-1").addEventListener("click", () => setIgProfile("1"));
+if ($("igp-2")) $("igp-2").addEventListener("click", () => setIgProfile("2"));
+paintIgProfile();
+
+async function loadStorage() {
+  const d = $("storage-detail"); if (!d) return;
+  try {
+    const r = await api.get("/api/storage");
+    d.textContent = `Yuklamalar ${fmtBytes(r.downloads || 0)} · Korzina ${fmtBytes(r.trash || 0)} · Vaqtincha ${fmtBytes(r.partials || 0)}`;
+    const t = $("storage-total");
+    if (t) t.textContent = fmtBytes((r.downloads || 0) + (r.trash || 0));
+  } catch { d.textContent = "Server hali tayyor emas — keyinroq yangilang."; }
+}
+if ($("storage-refresh")) $("storage-refresh").addEventListener("click", loadStorage);
+if ($("trash-auto")) {
+  const paintTA = () => {
+    const d = Number(store.get("rm.trashauto") || 0);
+    $("trash-auto").textContent = "Avto-tozalash: " + (d ? d + " kundan eski" : "o'chiq");
+  };
+  paintTA();
+  $("trash-auto").addEventListener("click", () => {
+    const cur = Number(store.get("rm.trashauto") || 0);
+    const next = [0, 7, 30][([0, 7, 30].indexOf(cur) + 1) % 3];
+    store.set("rm.trashauto", String(next));
+    paintTA();
+    toast(next ? "● Korzina avtomatik: " + next + " kundan eski tozalanadi" : "● Avto-tozalash o‘chiq");
+  });
+}
+if ($("trash-clear")) $("trash-clear").addEventListener("click", async () => {
+  const b = $("trash-clear");
+  if (!b.dataset.armed) {
+    b.dataset.armed = "1";
+    b.textContent = "Ishonchli — yana bosing";
+    setTimeout(() => { delete b.dataset.armed; b.textContent = "Korzinani bo‘shatish"; }, 4000);
+    return;
+  }
+  delete b.dataset.armed;
+  b.textContent = "Korzinani bo‘shatish";
+  try {
+    const r = await api.post("/api/trash/clear", { days: 0 });
+    toast(r.removed ? `✓ ${r.removed} fayl o‘chirildi · ${fmtBytes(r.freed || 0)} bo‘shadi` : "● Korzina allaqachon bo‘sh");
+    loadStorage();
+    loadLibrary();
+  } catch (ex) { toast("✕ " + ex.message); }
+});
+if ($("dedup-hash")) $("dedup-hash").addEventListener("click", async () => {
+  try {
+    toast("● Xeshlar hisoblanmoqda…");
+    const r = await api.post("/api/dedupscan", { apply: false });
+    const groups = r.groups || [];
+    if (!groups.length) { toast("● Haqiqiy dublikat topilmadi"); return; }
+    const extra = groups.reduce((a, g) => a + Math.max(0, g.files.length - 1), 0);
+    askConfirm({
+      title: "Xesh bilan dublikatlar",
+      name: groups.length + " guruh topildi",
+      meta: `Eng yangi nusxa qoladi, ${extra} ta ortiqcha fayl korzinaga ko‘chiriladi.`,
+      yes: "Tozalash",
+      onYes: async () => {
+        try {
+          const rr = await api.post("/api/dedupscan", { apply: true });
+          toast(`✓ ${rr.removed || 0} fayl o‘chirildi · ${fmtBytes(rr.freed || 0)} bo‘shadi`);
+          state.libCache = {};
+          loadStorage();
+          loadLibrary();
+        } catch (ex) { toast("✕ " + ex.message); }
+      },
+    });
+  } catch (ex) { toast("✕ " + ex.message); }
+});
+
+function maybeWakeClipboard() {
+  try {
+    const t = (window.ReelBridge && ReelBridge.getClipboard) ? ReelBridge.getClipboard() : "";
+    if (t && /https?:\/\/\S+/.test(t)) wakeEngine();
+  } catch {}
+}
+async function trashAutoPrune() {
+  try {
+    const days = Number(store.get("rm.trashauto") || 0);
+    if (!days) return;
+    const today = new Date().toISOString().slice(0, 10);
+    if (store.get("rm.trashprune") === today) return;
+    const r = await api.post("/api/trash/clear", { days });
+    store.set("rm.trashprune", today);
+    if (r && r.removed) toast(`● Korzina tozalandi: ${r.removed} fayl`);
+  } catch {}
+}
+
+if ($("backup-export")) $("backup-export").addEventListener("click", () => {
+  const data = {};
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith("rm.")) { try { data[k] = localStorage.getItem(k); } catch {} }
+  }
+  const blob = new Blob([JSON.stringify({ app: "reel-backup", ver: 1, data }, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "reel-backup.json";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  toast("✓ Zaxira saqlandi");
+});
+if ($("backup-import")) $("backup-import").addEventListener("click", () => { const f = $("backup-file"); if (f) f.click(); });
+if ($("backup-file")) $("backup-file").addEventListener("change", async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  try {
+    const j = JSON.parse(await f.text());
+    const data = (j && j.data) || {};
+    let n = 0;
+    for (const k of Object.keys(data)) {
+      if (k.startsWith("rm.")) { try { localStorage.setItem(k, String(data[k])); n++; } catch {} }
+    }
+    toast("✓ Import qilindi (" + n + " sozlama) — qayta yuklanmoqda");
+    setTimeout(() => location.reload(), 700);
+  } catch { toast("✕ Fayl o'qilmadi"); }
+  e.target.value = "";
+});
+if ($("diag-copy")) $("diag-copy").addEventListener("click", async () => {
+  let ver = "?";
+  try { if (window.ReelBridge && ReelBridge.version) ver = ReelBridge.version(); } catch {}
+  const info = {
+    app: ver, engineWarming: engineWarming(), local: isLocal(),
+    ua: navigator.userAgent.slice(0, 120),
+    disk: (initCache && initCache.disk) || null,
+    time: new Date().toISOString(),
+  };
+  const text = JSON.stringify(info, null, 2);
+  try { await navigator.clipboard.writeText(text); toast("✓ Diag ma'lumot nusxalandi"); }
+  catch {
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); toast("✓ Diag ma'lumot nusxalandi"); } catch { toast("✕ Nusxalab bo'lmadi"); }
+    ta.remove();
+  }
+});
+
 /* ---------- upload config (settings) ---------- */
 async function loadUploadConfig() {
   try {
@@ -3309,6 +3920,7 @@ async function renderSettings() {
     $("disk-cap").hidden = false;
     $("disk-cap").textContent = `${fmtBytes(dk.free)} bo'sh · jami ${fmtBytes(dk.total)}`;
   }
+  loadStorage();
   if (!presetOptions.length) {
     presetOptions = init.presets
       .filter((p) => p.kind !== "audio")
@@ -3541,6 +4153,9 @@ document.addEventListener("visibilitychange", () => {
     else if (tabParam === "new") { show("home"); setTab("home"); setTimeout(() => { const u = $("url"); if (u) u.focus(); }, 350); }
   }
 
+  maybeWakeClipboard();
+  flushNetQueue();
+  trashAutoPrune();
   await capReattach();
 
   /* The sheet is share-only. It reappears by itself in exactly two cases: a

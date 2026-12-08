@@ -145,7 +145,10 @@ public class IgLoginActivity extends Activity {
         if (joined == null || !hasRealSessionid(joined)) return;
         saved = true;
         try {
-            File out = new File(new File(getFilesDir(), "reel"), "cookies.txt");
+            String cf = getSharedPreferences("reel", MODE_PRIVATE)
+                    .getString("ig_profile_file", "cookies.txt");
+            if (!"cookies2.txt".equals(cf)) cf = "cookies.txt";
+            File out = new File(new File(getFilesDir(), "reel"), cf);
             out.getParentFile().mkdirs();
             writeNetscape(joined, out);
             notifyResult(RESULT_OK);

@@ -27,7 +27,7 @@ def _log(msg):
     print("[reel] " + str(msg), flush=True)
 
 
-def start(files_dir, native_lib_dir, download_dir, web_dir, port):
+def start(files_dir, native_lib_dir, download_dir, web_dir, port, ig_profile_file="cookies.txt"):
     """Block forever serving on 127.0.0.1:port. Called on a dedicated thread."""
     files_dir = os.path.join(files_dir, "reel")
     os.makedirs(files_dir, exist_ok=True)
@@ -46,6 +46,7 @@ def start(files_dir, native_lib_dir, download_dir, web_dir, port):
     os.environ["REEL_DOWNLOAD_DIR"] = download_dir
     os.environ["REEL_FFMPEG_DIR"] = ffbin
     os.environ["REEL_LOCAL"] = "1"
+    os.environ["REEL_IG_PROFILE"] = ig_profile_file or "cookies.txt"
     os.environ["REEL_BIND"] = "127.0.0.1"
     os.environ["REEL_MOBILE_PORT"] = str(port)
 

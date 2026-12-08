@@ -363,7 +363,10 @@ public class BrowserActivity extends Activity {
     /** Merge Netscape cookies for `host` into <files>/reel/cookies.txt without
      *  clobbering other domains (e.g. the Instagram login session). */
     private void exportCookies(String host, String cookieHeader) throws Exception {
-        File out = new File(new File(getFilesDir(), "reel"), "cookies.txt");
+        String cf = getSharedPreferences("reel", MODE_PRIVATE)
+                .getString("ig_profile_file", "cookies.txt");
+        if (!"cookies2.txt".equals(cf)) cf = "cookies.txt";
+        File out = new File(new File(getFilesDir(), "reel"), cf);
         out.getParentFile().mkdirs();
         List<String> keep = new ArrayList<>();
         if (out.isFile()) {

@@ -3,6 +3,7 @@ package com.reel.mobile;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
@@ -55,7 +56,8 @@ public final class KeepAliveService extends Service {
                     String id = o.optString("id");
                     if ("done".equals(o.optString("status")) && !notified.contains(id)) {
                         notified.add(id);
-                        notifyDone(o.optString("title", o.optString("file", "Yuklandi")));
+                        notifyDone(o.optString("title", o.optString("file", "Yuklandi")),
+                                o.optString("file", ""));
                     }
                 }
             } catch (Exception ignored) { /* server not ready yet */ }
@@ -127,17 +129,36 @@ public final class KeepAliveService extends Service {
         poll.postDelayed(pollTick, 3000);
     }
 
-    /** A one-shot "download finished" system notification. */
-    private void notifyDone(String title) {
+    /** A one-shot "download finished" system notification with Open /
+        Share / Delete actions (handled by NotifyActionReceiver). */
+    private void notifyDone(String title, String file) {
         try {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            Notification d = new NotificationCompat.Builder(this, CHANNEL)
+            NotificationCompat.Builder b = new NotificationCompat.Builder(this, CHANNEL)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done)
                     .setContentTitle("Tayyor")
                     .setContentText(title)
-                    .setAutoCancel(true)
-                    .build();
-            nm.notify((int) (System.currentTimeMillis() % 100000), d);
+                    .setAutoCancel(true);
+            int code = (file == null ? title : file).hashCode() & 0x3FFFFF;
+            Intent open = new Intent(this, MainActivity.class);
+            open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            b.setContentIntent(PendingIntent.getActivity(this, code, open,
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            if (file != null && !file.isEmpty()) {
+                Intent share = new Intent(this, NotifyActionReceiver.class);
+                share.setAction(NotifyActionReceiver.ACTION_SHARE);
+                share.putExtra(NotifyActionReceiver.EXTRA_FILE, file);
+                b.addAction(android.R.drawable.ic_menu_share, "Ulashish",
+                        PendingIntent.getBroadcast(this, code + 1, share,
+                                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+                Intent del = new Intent(this, NotifyActionReceiver.class);
+                del.setAction(NotifyActionReceiver.ACTION_DELETE);
+                del.putExtra(NotifyActionReceiver.EXTRA_FILE, file);
+                b.addAction(android.R.drawable.ic_delete, "O'chirish",
+                        PendingIntent.getBroadcast(this, code + 2, del,
+                                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
+            }
+            nm.notify((int) (System.currentTimeMillis() % 100000), b.build());
         } catch (Exception ignored) {}
     }
 

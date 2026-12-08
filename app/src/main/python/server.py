@@ -142,7 +142,7 @@ def configure_videodl() -> None:
 
 def current_settings() -> videodl_config.Settings:
     DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    ck = DATA / "cookies.txt"
+    ck = _ig_cookie_path()
     return videodl_config.Settings(
         download_dir=str(DOWNLOAD_DIR),
         default_preset="best",
@@ -409,6 +409,22 @@ def _clean_sub_langs(raw) -> list[str]:
     return out
 
 
+def _clean_fn_template(t: str) -> str:
+    """User filename template -> safe outtmpl (max one subfolder level, no
+    traversal/dots/control chars). Empty string means 'use the default'."""
+    t = (t or "").strip()
+    if not t or len(t) > 200:
+        return ""
+    segs = [s for s in t.replace("\\", "/").split("/") if s and s not in (".", "..")]
+    segs = segs[-2:]
+    if not segs or any(".." in s or s.startswith(".") for s in segs):
+        return ""
+    cleaned = [re.sub(r'[<>:"|?*\x00-\x1f]', "_", s).strip() for s in segs]
+    if any(not s for s in cleaned):
+        return ""
+    return "/".join(cleaned)
+
+
 def sanitize_opts(body: dict) -> dict:
     """Whitelist the download options coming from the UI. Unknown keys dropped."""
     o = body.get("opts")
@@ -437,6 +453,17 @@ def sanitize_opts(body: dict) -> dict:
         out["audio_bitrate"] = str(o["audio_bitrate"]).strip()
     if o.get("playlist"):
         out["playlist"] = True
+    pi = o.get("playlistItem")
+    if isinstance(pi, int) and 1 <= pi <= 500:
+        out["playlistItem"] = pi
+    if str(o.get("fragments", "")).strip() in {"4", "8", "16"}:
+        out["fragments"] = int(str(o["fragments"]).strip())
+    ac = str(o.get("altClient", "")).strip().lower()
+    if ac in {"ios", "web", "android", "mweb"}:
+        out["altClient"] = ac
+    ft = _clean_fn_template(str(o.get("fnTemplate", "")))
+    if ft:
+        out["fnTemplate"] = ft
     return out
 
 
@@ -498,6 +525,19 @@ def ydl_opts_for(job: "Job") -> dict:
     if pps:
         extra["postprocessors"] = pps
 
+    # One playlist element (per-item jobs from the playlist picker).
+    pi = o.get("playlistItem")
+    if isinstance(pi, int):
+        extra["playlist_items"] = str(pi)
+    # Parallel fragment downloads (Settings: 4/8/16; merged AFTER ffmpeg_opts
+    # in _run_download, so this wins over the default 4).
+    if o.get("fragments"):
+        extra["concurrent_fragment_downloads"] = int(o["fragments"])
+    # Alternate YouTube client (bot-check/probe-failure retry from the UI).
+    ac = str(o.get("altClient", "")).strip()
+    if ac:
+        extra["extractor_args"] = {"youtube": {"player_client": [ac]}}
+
     # Resume interrupted downloads (yt-dlp continues .part by default).
     extra["continuedl"] = True
     return extra
@@ -529,15 +569,21 @@ def _run_download(job: Job) -> None:
         # Per-job temp dir: videodl's shared .partials cleanup would otherwise
         # delete in-flight fragments of other concurrent jobs on any error.
         settings = current_settings()
+        if job.opts.get("fnTemplate"):
+            settings.filename_template = job.opts["fnTemplate"]
         # Import locally so an engine hot-update (sys.path override) is picked up.
         from videodl.engine import DownloadEngine
         from videodl.models import DownloadRequest
         engine = DownloadEngine(settings, progress_callback=_progress_hook(job))
+        extra_all = {**ffmpeg_opts(), **ydl_opts_for(job),
+                     "paths": {"temp": str(partials)}}
+        if "instagram.com" in job.url:
+            # Replay the IG session under the same UA the login WebView used.
+            extra_all["http_headers"] = {"User-Agent": IG_DESKTOP_UA}
         request = DownloadRequest(
             url=job.url, preset=job.preset, dest=str(DOWNLOAD_DIR),
-            playlist=bool(job.opts.get("playlist")),
-            extra_opts={**ffmpeg_opts(), **ydl_opts_for(job),
-                        "paths": {"temp": str(partials)}},
+            playlist=bool(job.opts.get("playlist") or job.opts.get("playlistItem")),
+            extra_opts=extra_all,
         )
         job.status = "downloading"
         result = engine.download(request)
@@ -651,6 +697,20 @@ def _collect_images(info: dict) -> list[str]:
     return urls
 
 
+# Desktop UA identical to IgLoginActivity's WebView: an IG session captured
+# under this UA is far less likely to be checkpointed when yt-dlp replays it.
+IG_DESKTOP_UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
+                 "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
+# Active Instagram cookie profile (Settings -> Profil 1/2). Profile 1 keeps the
+# historical cookies.txt; profile 2 uses cookies2.txt. Switched at runtime via
+# POST /api/auth/profile (and mirrored into prefs for the Java login screens).
+IG_PROFILE = {"file": "cookies2.txt" if os.environ.get("REEL_IG_PROFILE") == "cookies2.txt" else "cookies.txt"}
+
+
+def _ig_cookie_path() -> Path:
+    return DATA / IG_PROFILE.get("file", "cookies.txt")
+
+
 def _ig_has_session(ck: Path) -> bool:
     """True only if cookies.txt carries a real Instagram session. sessionid is
     HttpOnly, so IgLoginActivity writes it on a '#HttpOnly_...' line — those lines
@@ -730,9 +790,10 @@ def download_photos(url: str, kind: str = "photos") -> dict:
     parts survive; image posts are scraped from the extractor's image list.
     Both need cookies for Instagram - the app captures them via the in-app login."""
     import yt_dlp  # local: honours engine hot-update
-    ck = DATA / "cookies.txt"
+    ck = _ig_cookie_path()
     cookie = {"cookiefile": str(ck)} if ck.exists() else {}
     has_session = _ig_has_session(ck)
+    _log(f"photos/stories kind={kind} session={has_session} ck={ck} exists={ck.exists()}")
 
     if kind == "stories":
         prefix = "hikoya"
@@ -740,15 +801,23 @@ def download_photos(url: str, kind: str = "photos") -> dict:
             return {"ok": False, "error":
                     "Instagram sessiyasi topilmadi - 'Kirish' orqali qayta kiring"}
 
-        def _run(target, items):
-            # ignoreerrors=False => the REAL reason reaches us instead of None
-            with yt_dlp.YoutubeDL({
-                "quiet": True, "no_warnings": True, "ignoreerrors": False,
+        def _run(target, items, tray=False):
+            # ignoreerrors=False => the REAL reason reaches us instead of None.
+            # The tray is a long playlist: one bad entry must not abort the rest.
+            # ffmpeg_location explicit (merging tray video+audio needs it even
+            # if PATH lookup misses the ffbin symlink on some ROMs).
+            opts = {
+                **ffmpeg_opts(),
+                "quiet": True, "no_warnings": True, "ignoreerrors": bool(tray),
                 "noplaylist": False, "playlist_items": items,
+                "socket_timeout": 30,
                 "outtmpl": str(DOWNLOAD_DIR /
-                                (prefix + "_%(title).60B_%(id).6B.%(ext)s")),
+                               (prefix + "_%(title).60B_%(id).6B.%(ext)s")),
                 **cookie,
-            }) as ydl:
+            }
+            if cookie:
+                opts["http_headers"] = {"User-Agent": IG_DESKTOP_UA}
+            with yt_dlp.YoutubeDL(opts) as ydl:
                 return ydl.extract_info(target, download=True)
 
         def _classify(exc):
@@ -756,6 +825,12 @@ def download_photos(url: str, kind: str = "photos") -> dict:
             if "checkpoint" in low or "challenge" in low:
                 return ("Instagram xavfsizlik tekshiruvi (checkpoint) - "
                         "brauzerda kiring va tasdiqlang")
+            if ("login required" in low or "cookies are no longer valid" in low
+                    or "not logged in" in low or "please log in" in low):
+                return ("Instagram sessiya rad etildi — 'Kirish' orqali qayta kiring "
+                        "(sessiya eskirgan bo'lishi mumkin)")
+            if "impersonate" in low:
+                return "Instagram yuklash vositasi cheklangan — birozdan keyin qayta urinib ko'ring"
             if ("login" in low or "cookies" in low or "private" in low
                     or "account" in low):
                 return ("Instagram login yoki ruxsat talab qilmoqda - sessiya "
@@ -787,10 +862,19 @@ def download_photos(url: str, kind: str = "photos") -> dict:
             if tray not in targets:
                 targets.append(tray)
         for target in targets:
+            before = ({p.name for p in DOWNLOAD_DIR.glob(prefix + "_*")}
+                      if DOWNLOAD_DIR.is_dir() else set())
             try:
-                _harvest(_run(target, "1-100"), saved)
+                _harvest(_run(target, "1-100", tray=(target != url)), saved)
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
+                _log(f"stories target={target} failed: {exc!r:.300}")
+                # Partial progress still counts: files this run already wrote
+                # must not be reported as a total failure.
+                if DOWNLOAD_DIR.is_dir():
+                    for p in sorted(DOWNLOAD_DIR.glob(prefix + "_*")):
+                        if p.name not in before and p.is_file() and p.name not in saved:
+                            saved.append(p.name)
             if saved:
                 break
         if saved:
@@ -874,7 +958,7 @@ def search_query(q: str, n: int = 30) -> dict:
     base = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
             "skip_download": True, "ignoreerrors": True, "socket_timeout": 25,
             "extractor_args": {"youtube": {"lazy_playlist": True}}}
-    ck = DATA / "cookies.txt"
+    ck = _ig_cookie_path()
     if ck.exists():
         base["cookiefile"] = str(ck)
 
@@ -1028,7 +1112,7 @@ def _search_worker(sid: str, q: str, limit: int, source: str = "youtube") -> Non
     import yt_dlp  # local: honours engine hot-update
     base = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
             "skip_download": True, "ignoreerrors": True, "socket_timeout": 25}
-    ck = DATA / "cookies.txt"
+    ck = _ig_cookie_path()
     if ck.exists():
         base["cookiefile"] = str(ck)
     low = q.lower()
@@ -1238,7 +1322,7 @@ def subtitle_for(url: str, lang: str = "en", translate_to: str = "") -> dict:
         "sub_langs": f"{lang},en.*,auto", "sub_format": "srt/best",
         "outtmpl": str(DOWNLOAD_DIR / "sub_%(id).10B.%(ext)s"),
     }
-    ck = DATA / "cookies.txt"
+    ck = _ig_cookie_path()
     if ck.exists():
         opts["cookiefile"] = str(ck)
     try:
@@ -1408,7 +1492,7 @@ def formats_for(url: str) -> dict:
     """List every downloadable format for a URL (advanced quality control)."""
     import yt_dlp  # local: honours engine hot-update
     opts = {"quiet": True, "no_warnings": True, "simulate": True, "noplaylist": True}
-    ck = DATA / "cookies.txt"
+    ck = _ig_cookie_path()
     if ck.exists():
         opts["cookiefile"] = str(ck)
     try:
@@ -1577,7 +1661,15 @@ def list_files(ext_set: set[str], kind: str = "video") -> list[dict]:
     files = []
     if not DOWNLOAD_DIR.is_dir():
         return files
+    # One subfolder level deep (filename-template folders like "YouTube/…"):
+    # files there are library files too, addressed by their relative path.
+    entries: list[Path] = []
     for entry in DOWNLOAD_DIR.iterdir():
+        if entry.is_dir() and not entry.name.startswith("."):
+            entries.extend(sorted(entry.iterdir()))
+        elif entry.is_file():
+            entries.append(entry)
+    for entry in entries:
         if not entry.is_file() or entry.name.startswith("."):
             continue
         is_edit = entry.name.startswith("edit_")
@@ -1607,7 +1699,8 @@ def list_files(ext_set: set[str], kind: str = "video") -> list[dict]:
             continue  # vanished mid-scan
         if info.st_size <= 0:
             continue  # a 0-byte leftover (crashed/killed job) is not a real file
-        files.append({"name": entry.name, "extension": entry.suffix[1:].lower(),
+        files.append({"name": entry.relative_to(DOWNLOAD_DIR).as_posix(),
+                      "extension": entry.suffix[1:].lower(),
                       "size": info.st_size, "modifiedAt": info.st_mtime})
     files.sort(key=lambda f: f["modifiedAt"], reverse=True)
     # Flag same-size+ext files as likely duplicates (cheap, no hashing of
@@ -1662,6 +1755,211 @@ def dedupe_files() -> dict:
     return {"ok": True, "removed": removed, "freed": freed}
 
 
+def _dir_size(p: Path) -> int:
+    total = 0
+    if not p.is_dir():
+        return 0
+    for root, _dirs, names in os.walk(p):
+        for n in names:
+            try:
+                total += (Path(root) / n).stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def storage_info() -> dict:
+    downloads = 0
+    if DOWNLOAD_DIR.is_dir():
+        for entry in DOWNLOAD_DIR.iterdir():
+            if entry.is_file():
+                try:
+                    downloads += entry.stat().st_size
+                except OSError:
+                    pass
+            elif entry.is_dir() and not entry.name.startswith("."):
+                downloads += _dir_size(entry)
+    trash = _dir_size(DATA / ".trash") + _dir_size(DOWNLOAD_DIR / ".trash")
+    partials = _dir_size(DOWNLOAD_DIR / ".partials")
+    return {"downloads": downloads, "trash": trash, "partials": partials}
+
+
+def trash_clear(days: int = 0) -> dict:
+    """Hard-delete trash files (all, or older than `days`). Trash is the
+    recoverable bin — clearing it is the user's explicit action here."""
+    cutoff = time.time() - days * 86400 if days and days > 0 else None
+    freed = removed = 0
+    for base in (DATA / ".trash", DOWNLOAD_DIR / ".trash"):
+        if not base.is_dir():
+            continue
+        for entry in list(base.iterdir()):
+            if not entry.is_file():
+                continue
+            try:
+                st = entry.stat()
+                if cutoff is not None and st.st_mtime >= cutoff:
+                    continue
+                entry.unlink()
+                freed += st.st_size
+                removed += 1
+            except OSError:
+                pass
+    return {"ok": True, "removed": removed, "freed": freed}
+
+
+def _hash_key(p: Path) -> str:
+    import hashlib
+    h = hashlib.md5()
+    size = p.stat().st_size
+    with p.open("rb") as fh:
+        if size <= 2 * 1024 * 1024:
+            while True:
+                chunk = fh.read(1 << 20)
+                if not chunk:
+                    break
+                h.update(chunk)
+        else:  # head+tail sampling is enough to separate distinct files
+            h.update(fh.read(1 << 20))
+            fh.seek(size - (1 << 20))
+            h.update(fh.read(1 << 20))
+    return h.hexdigest()
+
+
+def dedup_hash_scan(apply: bool = False) -> dict:
+    """Hash-verified duplicates (same size AND same content key). With
+    apply=True every copy but the newest moves to .trash."""
+    groups: dict[tuple, list[Path]] = {}
+    if not DOWNLOAD_DIR.is_dir():
+        return {"ok": True, "groups": [], "removed": 0, "freed": 0}
+    for entry in DOWNLOAD_DIR.iterdir():
+        if not entry.is_file() or entry.name.startswith("."):
+            continue
+        if INTERMEDIATE_RE.search(entry.stem):
+            continue
+        try:
+            st = entry.stat()
+        except OSError:
+            continue
+        if st.st_size <= 0:
+            continue
+        groups.setdefault((st.st_size, entry.suffix.lower()), []).append(entry)
+    out, removed, freed = [], 0, 0
+    trash = DOWNLOAD_DIR / ".trash"
+    for (size, _ext), items in groups.items():
+        if len(items) < 2:
+            continue
+        by_hash: dict[str, list[Path]] = {}
+        for p in items:
+            try:
+                by_hash.setdefault(_hash_key(p), []).append(p)
+            except OSError:
+                pass
+        for dupes in by_hash.values():
+            if len(dupes) < 2:
+                continue
+            dupes.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            out.append({"size": size, "files": [p.name for p in dupes]})
+            if apply:
+                for p in dupes[1:]:
+                    try:
+                        freed += p.stat().st_size
+                        trash.mkdir(parents=True, exist_ok=True)
+                        dest = trash / p.name
+                        n = 0
+                        while dest.exists():
+                            n += 1
+                            dest = trash / f"{p.stem}_{n}{p.suffix}"
+                        p.replace(dest)
+                        removed += 1
+                    except OSError:
+                        pass
+    return {"ok": True, "groups": out, "removed": removed, "freed": freed}
+
+
+def _playlist_entries(url: str) -> dict:
+    import yt_dlp
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True,
+            "extract_flat": True, "playlistend": 100, "socket_timeout": 30}
+    ck = _ig_cookie_path()
+    if ck.is_file():
+        opts["cookiefile"] = str(ck)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False) or {}
+    entries = []
+    for i, e in enumerate(info.get("entries") or []):
+        if not isinstance(e, dict):
+            continue
+        entries.append({"i": i + 1,
+                        "title": e.get("title") or e.get("id") or "?",
+                        "duration": e.get("duration")})
+    return {"title": info.get("title") or "", "entries": entries[:100]}
+
+
+_SIZE_CACHE: dict = {}
+
+
+def _approx_size(url: str, preset: str) -> dict:
+    key = (url, preset)
+    hit = _SIZE_CACHE.get(key)
+    if hit and time.time() - hit[0] < 300:
+        return hit[1]
+    import yt_dlp
+    if preset in AUDIO_PRESETS:
+        fmt = "bestaudio/best"
+    elif str(preset).isdigit():
+        fmt = f"b[height<={preset}]+b[acodec!=none]/b[height<={preset}]/b/best"
+    else:
+        fmt = "best[height<=720]/best"
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True,
+            "format": fmt, "socket_timeout": 30, "noplaylist": True}
+    ck = _ig_cookie_path()
+    if ck.is_file():
+        opts["cookiefile"] = str(ck)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False) or {}
+    if info.get("_type") == "playlist" and info.get("entries"):
+        info = next((e for e in info["entries"] if e), {}) or {}
+    out = {"bytes": info.get("filesize_approx") or info.get("filesize"),
+           "ext": info.get("ext") or ""}
+    if len(_SIZE_CACHE) > 32:
+        _SIZE_CACHE.clear()
+    _SIZE_CACHE[key] = (time.time(), out)
+    return out
+
+
+def probe_payload_alt(url: str, client: str) -> dict:
+    """Probe through an alternate YouTube client (bot-check retry path)."""
+    import yt_dlp
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True,
+            "socket_timeout": 60,
+            "extractor_args": {"youtube": {"player_client": [client]}}}
+    ck = _ig_cookie_path()
+    if ck.is_file():
+        opts["cookiefile"] = str(ck)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False) or {}
+    entries = info.get("entries") or []
+    if info.get("_type") == "playlist" and entries:
+        first = next((e for e in entries if e), {}) or {}
+        return {"title": info.get("title") or first.get("title") or "",
+                "extractor": info.get("extractor") or "youtube",
+                "uploader": info.get("uploader") or "",
+                "duration": first.get("duration"), "resolution": "",
+                "heights": [], "thumbnail": first.get("thumbnail") or "",
+                "isPlaylist": True, "nEntries": len(entries),
+                "resolvedUrl": url}
+    heights = sorted({f.get("height") for f in (info.get("formats") or [])
+                      if f.get("height")}, reverse=True)
+    heights = [h for h in heights if presets.has_preset(str(h))]
+    return {"title": info.get("title") or "",
+            "extractor": info.get("extractor") or "",
+            "uploader": info.get("uploader") or "",
+            "duration": info.get("duration"),
+            "resolution": info.get("resolution") or "",
+            "heights": heights, "thumbnail": info.get("thumbnail") or "",
+            "isPlaylist": False, "nEntries": None, "resolvedUrl": url}
+
+
 def _apply_loudnorm(job: "Job") -> None:
     """EBU R128 loudness pass on the finished file. Container-aware and best-effort:
     unsupported containers are left untouched (never fail an otherwise-good download)."""
@@ -1697,7 +1995,11 @@ def resolve_media(name: str) -> Path | None:
         return None
     root = DOWNLOAD_DIR.resolve()
     target = (root / unquote(name)).resolve()
-    if target.parent != root:
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return None
+    if len(rel.parts) > 2:  # root file or one subfolder level, nothing deeper
         return None
     if target.suffix[1:].lower() not in MEDIA_EXTENSIONS | AUDIO_EXTENSIONS | IMAGE_EXTENSIONS:
         return None
@@ -2265,6 +2567,13 @@ class Handler(BaseHTTPRequestHandler):
                 url = str(body.get("url", "")).strip()
                 if not is_public_http_url(url):
                     return self._json({"error": "Yaroqli public http/https havola kerak"}, 400)
+                opts_in = body.get("opts") if isinstance(body.get("opts"), dict) else {}
+                ac = str((opts_in or {}).get("altClient", "")).strip().lower()
+                if ac in {"ios", "web", "android", "mweb"}:
+                    try:
+                        return self._json(probe_payload_alt(url, ac))
+                    except Exception as exc:  # noqa: BLE001
+                        return self._json({"error": str(exc)[:250]}, 500)
                 return self._json(probe_payload(url))
             if path == "/api/photos":
                 url = str(body.get("url", "")).strip()
@@ -2339,6 +2648,39 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": False, "error": str(exc)[:120]})
             if path == "/api/dedupe":
                 return self._json(dedupe_files())
+            if path == "/api/trash/clear":
+                try:
+                    days = int(body.get("days", 0) or 0)
+                except (TypeError, ValueError):
+                    days = 0
+                return self._json(trash_clear(max(0, days)))
+            if path == "/api/dedupscan":
+                return self._json(dedup_hash_scan(bool(body.get("apply"))))
+            if path == "/api/playlist":
+                url = str(body.get("url", "")).strip()
+                if not is_public_http_url(url):
+                    return self._json({"error": "Yaroqli havola kerak"}, 400)
+                try:
+                    return self._json(_playlist_entries(url))
+                except Exception as exc:  # noqa: BLE001
+                    return self._json({"error": str(exc)[:200]}, 500)
+            if path == "/api/size":
+                url = str(body.get("url", "")).strip()
+                preset = str(body.get("preset", "best")).strip().lower()
+                if not is_public_http_url(url):
+                    return self._json({"error": "Yaroqli havola kerak"}, 400)
+                try:
+                    return self._json(_approx_size(url, preset))
+                except Exception:  # noqa: BLE001 — size is best-effort
+                    return self._json({"bytes": None})
+            if path == "/api/auth/profile":
+                prof = str(body.get("profile", "1")).strip()
+                IG_PROFILE["file"] = "cookies2.txt" if prof == "2" else "cookies.txt"
+                ck = _ig_cookie_path()
+                _log(f"ig profile={prof} file={ck} session={_ig_has_session(ck)}")
+                return self._json({"ok": True, "profile": prof,
+                                   "file": IG_PROFILE["file"],
+                                   "session": _ig_has_session(ck)})
             if path == "/api/download":
                 url = str(body.get("url", "")).strip()
                 preset = str(body.get("preset", "best")).strip().lower()
@@ -2504,7 +2846,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             return self._json({"lines": lines})
         if path == "/api/auth":
-            ck = DATA / "cookies.txt"
+            ck = _ig_cookie_path()
             return self._json({"loggedIn": ck.exists(), "session": _ig_has_session(ck)})
         if path == "/api/serper":
             k = serper_key()
@@ -2541,6 +2883,8 @@ class Handler(BaseHTTPRequestHandler):
                     "edited": MEDIA_EXTENSIONS | AUDIO_EXTENSIONS | IMAGE_EXTENSIONS,
                     "gif": {"gif"}}.get(kind, MEDIA_EXTENSIONS)
             return self._json({"files": list_files(exts, kind), "dir": str(DOWNLOAD_DIR)})
+        if path == "/api/storage":
+            return self._json(storage_info())
         if path == "/api/domains":
             qs = parse_qs(urlsplit(self.path).query)
             probe = (qs.get("url", [""])[0] or "").strip()

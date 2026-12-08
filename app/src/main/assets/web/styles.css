@@ -1509,3 +1509,35 @@ main { will-change: opacity; }
 @keyframes pk-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: translateY(-6px) scale(.98); } }
 .slash-note { padding: 10px 12px 4px; margin-top: 4px; font-size: 11.5px; line-height: 1.45; color: var(--text-muted); text-align: center; border-top: 1px solid var(--line); }
 .serper-status { font-size: 12px; margin-top: 4px; }
+
+/* v4.46: size hint, playlist/history sheets, library grid + favorites */
+.v-size { font-size: 12.5px; color: var(--text-muted); margin: 2px 0 8px; }
+.v-size.warn { color: #e8a33d; font-weight: 600; }
+#pl-open { margin: 4px 0 10px; }
+#combo-start { margin-top: 8px; width: 100%; }
+.pl-actions { display: flex; gap: 8px; padding: 10px 4px 2px; }
+.pl-actions .btn { flex: 1; }
+.pl-list, .hist-list { max-height: 52dvh; overflow-y: auto; }
+.pl-list .picker-row.is-on { background: var(--accent-muted); }
+.hist-row { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-top: 1px solid var(--line); }
+.hist-row:first-child { border-top: 0; }
+.hist-meta { flex: 1; min-width: 0; }
+.hist-meta b { display: block; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hist-meta small { display: block; font-size: 11.5px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hist-retry, .hist-open { flex: 0 0 auto; }
+.file-list.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.file-list.grid .file-row { flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; }
+.file-list.grid .file-main { flex-direction: column; align-items: stretch; gap: 6px; min-width: 0; }
+.file-list.grid .file-thumb, .file-list.grid .file-ic { width: 100%; height: 84px; }
+.file-list.grid .file-thumb { object-fit: cover; border-radius: 10px; }
+.file-list.grid .file-meta { min-width: 0; }
+.file-list.grid .file-name { font-size: 12px; }
+.file-list.grid .file-save, .file-list.grid .file-share, .file-list.grid .file-rename { display: none; }
+.file-list.grid .file-row { position: relative; }
+.file-list.grid .file-del, .file-list.grid .file-fav { position: absolute; top: 4px; background: var(--surface); border-radius: 50%; }
+.file-list.grid .file-del { right: 4px; }
+.file-list.grid .file-fav { right: 40px; }
+.file-fav { flex: 0 0 auto; }
+.file-fav.is-on { color: var(--accent); }
+.file-fav.is-on svg path { fill: currentColor; }
+#alt-client { margin-top: 6px; }
