@@ -363,16 +363,6 @@ public class MainActivity extends Activity {
                 if (bootPanel != null && bootPanel.getVisibility() == View.VISIBLE) {
                     bootPanel.setVisibility(View.GONE);
                 }
-                // Cold-start diagnostics: record the first real paint and report the
-                // breakdown once shortly after, so we can see if the freeze is before
-                // the UI (process/WebView) or waiting on the server.
-                if (tUiPaint == 0) {
-                    tUiPaint = SystemClock.uptimeMillis();
-                    final WebView vw = view;
-                    vw.postDelayed(new Runnable() {
-                        @Override public void run() { reportBoot(); }
-                    }, 1600);
-                }
                 view.post(new Runnable() {
                     @Override public void run() { pushInsets(); }
                 });
@@ -443,29 +433,6 @@ public class MainActivity extends Activity {
         String m = t.getClass().getSimpleName();
         String d = t.getMessage();
         return d == null || d.isEmpty() ? m : m + ": " + d;
-    }
-
-    /** One-time cold-start breakdown toast, shown shortly after the first UI paint.
-        Turns the user's "it freezes on cold start" into a measured number: how long
-        from process birth to the UI being on screen, and (if the engine was already
-        warm) to the server answering /api. If UI is fast but the app still feels
-        frozen, the wait is elsewhere; if UI itself is slow, it is the large-APK /
-        WebView cold-start cost. */
-    private void reportBoot() {
-        if (bootInfoShown) return;
-        bootInfoShown = true;
-        // Per-launch baseline (tCreate, reset in onResume) — NOT the persistent
-        // process birth: KeepAliveService keeps the process alive across "relaunches",
-        // so Process.getStartUptimeMillis() would report minutes-since-first-start.
-        long birth = tCreate;
-        long ui = (tUiPaint > 0 ? tUiPaint - birth : -1);
-        long rd = (tRendered > 0 ? tRendered - birth : -1);
-        long srv = (tServerReady > 0 ? tServerReady - birth : -1);
-        String uiS = ui < 0 ? "?" : (ui / 1000) + "s";
-        String rdS = rd < 0 ? "yo'q" : (rd / 1000) + "s";
-        String srvS = srv < 0 ? (tServerReady > 0 ? "iliq" : "uyquda") : (srv / 1000) + "s";
-        android.util.Log.d("reel.boot", "birth=" + birth + " uiMs=" + ui + " renderMs=" + rd + " srvMs=" + srv);
-        toast("Sovuq start — Sahifa: " + uiS + "  Kontent: " + rdS + "  Server: " + srvS);
     }
 
     private void boot() throws Exception {
