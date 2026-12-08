@@ -137,3 +137,58 @@ $env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-21.0.13.9-hotspot'
 - `app/src/main/assets/web/{index.html,app.js,styles.css,sw.js}` — SPA (local build).
 - `app/src/main/python/{mobile_entry.py,server.py}` + `python/videodl/` — on-device engine.
 - `app/build.gradle` — version + Chaquopy config. `release/app.json` — update manifest.
+
+## v4.46.0 (3c5268b) — "everything pack" + story fix + icons redraw
+
+- **IG stories deep-fix** (`download_photos` stories branch): tray/single now passes
+  `ffmpeg_opts()` (explicit ffmpeg_location for merges), replays the session under the
+  exact IgLogin desktop UA (`IG_DESKTOP_UA`, also applied to IG jobs in `_run_download`
+  via `http_headers`), tray uses `ignoreerrors=True`, and partial downloads are harvested
+  by filename snapshot even when a later entry throws (previously a mid-tray error
+  reported total failure despite files on disk). Session diagnostics go to `_log`
+  (reel.log); `_classify` gained login-required/impersonate cases.
+- **IG profiles**: server `IG_PROFILE` (env `REEL_IG_PROFILE` at boot, switched live via
+  `POST /api/auth/profile`); all cookie sites use `_ig_cookie_path()`
+  (`cookies.txt` / `cookies2.txt`). Java: prefs `ig_profile_file` set by
+  `Bridge.setIgProfile`, read by IgLoginActivity/BrowserActivity and passed into
+  `mobile_entry.start(..., igFile)` by engineBoot.
+- **Freeze hardening**: render watchdog in `onPageFinished` (reload once if `markRendered`
+  never fires within 8s of first finish) + `onRenderProcessGone` → destroy + restart activity.
+- **Job auto-restart**: `capReattach` 404s now restart the item (max 2, `retries` persisted
+  via capWrite/capRestore whitelist) instead of marking error; yt-dlp `continuedl` resumes `.part`.
+- **Storage**: `GET /api/storage`, `POST /api/trash/clear {days}`; Settings → Xotira field
+  (sizes, manual clear with 2-tap confirm, auto-prune 0/7/30 days run at boot).
+  `POST /api/dedupscan {apply}` hash-verified dedupe (size groups → md5 head/tail key).
+- **Download extras** (all via `sanitize_opts` whitelist → `ydl_opts_for`):
+  `playlistItem` (per-item jobs; `POST /api/playlist` flat entries; picker sheet in video view),
+  `fragments` 4/8/16, `altClient` ios/web/android/mweb (also at probe via `probe_payload_alt`),
+  `fnTemplate` (`_clean_fn_template`, max 1 subfolder level; server `list_files` recurses 1 level
+  and `resolve_media` accepts depth ≤2; Java finders search subfolders).
+  `POST /api/size` lazy approx-size label in video view (150 MB+ warning style).
+- **Offline/Wi-Fi queue**: `mustQueue()` (offline or rm.wifionly+cellular) in start/quick/capStart;
+  `rm.netqueue` persisted, flushed on `online` event + boot; flushed items enter batch → capStart.
+- **Combo**: video view "Video + Audio + GIF" pushes video+mp3 batch items; video item
+  `gifFor` triggers `/api/gif` on done. **History sheet** (`/api/history`, retry/open actions).
+- **Player**: position memory (`rm.pos`, save on close/hidden), sleep timer menu
+  (`pm-sleep`, cycles 0/15/30/60), gestures (double-tap sides ±10s; left-half swipe brightness,
+  right-half volume via new `Bridge.setBrightness/setVolume`), favorite menu item.
+- **Library**: grid toggle (`rm.libgrid`, CSS `.file-list.grid`), favorites (`rm.favs`,
+  star button + `pm-fav`), play counts (`rm.plays`, bumped in openPlayer/openMediaPreview),
+  sort modes extended with `plays`/`fav`.
+- **Auto-gallery**: `rm.autogallery` → `ReelBridge.saveToPhone(basename)` on single/batch done.
+- **Settings**: backup export/import (`rm.*` JSON), diag-copy button, auto-accent from
+  thumbnail (canvas average, only when `rm.accentauto=1`).
+- **System integration**: `QuickCaptureTile` (QS tile → `reel://new`), `CaptureWidgetProvider`
+  + `res/layout/widget_capture.xml` + `res/xml/widget_capture_info.xml`,
+  `NotifyActionReceiver` (share/delete from finish notifications; actions added in
+  `KeepAliveService.notifyDone(title, file)`).
+- **Clipboard**: `maybeWakeClipboard()` (Bridge.getClipboard URL → `wakeEngine()`) at boot + visibility.
+- **Delete icons redrawn**: new trash-can paths (narrow handle arc, tapered body,
+  `M10 11v5M14 11v5` inner lines) in library rows (app.js), capture-sheet remove (was ✕),
+  confirm sheet and dedupe tool button (index.html).
+- Explicitly NOT done: JS minification (no safe minifier vendored; parse cost remains,
+  mitigated by byte cache), RU/EN language toggle (strings hard-coded Uzbek across the
+  3800-line app.js — extraction is a separate risky refactor).
+- Verified: assembleArm64Release PASS, `node --check` PASS, python ast.parse PASS,
+  aapt badging 4.46.0/20080, manifest contains tile/widget/receiver, release digest matches.
+  Still NOT device-tested.
