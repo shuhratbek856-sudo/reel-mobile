@@ -26,6 +26,7 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.media.AudioManager;
+import android.provider.DocumentsContract;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -553,6 +554,7 @@ public class MainActivity extends Activity {
         handleIntent(getIntent());   // cold start from a home-screen shortcut
 
         startBoot();
+        scanWatchFolderNow();
         // Keep the process + embedded server warm in the background so reopening the
         // app is instant (no ~15 s Chaquopy re-boot). Needs the notification permission
         // on Android 13+; without it the service still runs, just without a visible note.
@@ -1114,6 +1116,119 @@ public class MainActivity extends Activity {
         }, "reel-story-grab").start();
     }
 
+    /** Watch-folder pick (SAF tree, request 75): persist the grant, then scan. */
+    private void handleWatchFolderPick(int res, Intent data) {
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri tree = data.getData();
+        try {
+            getContentResolver().takePersistableUriPermission(tree,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Throwable ignored) {}
+        prefs().edit().putString("watch_tree", tree.toString()).apply();
+        String name = "";
+        try {
+            Uri doc = DocumentsContract.buildDocumentUriUsingTree(
+                    tree, DocumentsContract.getTreeDocumentId(tree));
+            try (android.database.Cursor c = getContentResolver().query(doc, null, null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    int idx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME);
+                    if (idx >= 0) name = c.getString(idx);
+                }
+            }
+        } catch (Throwable ignored) {}
+        prefs().edit().putString("watch_name", name == null ? "" : name).apply();
+        scanWatchFolderNow();
+    }
+
+    /** Import not-yet-imported media from the watched SAF folder (boot + pick).
+        Deduped by document id in prefs; capped per scan. */
+    private void scanWatchFolderNow() {
+        final String treeStr = prefs().getString("watch_tree", "");
+        if (treeStr == null || treeStr.isEmpty()) return;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                int copied = 0;
+                try {
+                    Uri tree = Uri.parse(treeStr);
+                    String docId = DocumentsContract.getTreeDocumentId(tree);
+                    Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+                    java.util.Set<String> done = new java.util.LinkedHashSet<>(
+                            prefs().getStringSet("watch_imported", new java.util.HashSet<String>()));
+                    File dir = new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel");
+                    dir.mkdirs();
+                    String[] proj = {DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                            DocumentsContract.Document.COLUMN_MIME_TYPE,
+                            DocumentsContract.Document.COLUMN_SIZE};
+                    try (android.database.Cursor c = getContentResolver().query(children, proj, null, null, null)) {
+                        if (c == null) return;
+                        while (c.moveToNext() && copied < 100) {
+                            String id = c.getString(0);
+                            String name = c.getString(1);
+                            String mime = c.getString(2) == null ? "" : c.getString(2);
+                            long size = c.getLong(3);
+                            if (id == null || done.contains(id)) continue;
+                            if (!(mime.startsWith("video/") || mime.startsWith("image/")
+                                    || mime.startsWith("audio/"))) continue;
+                            if (size > 1024L * 1024 * 1024) continue;
+                            if (name == null || name.isEmpty()) continue;
+                            Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, id);
+                            File dest = new File(dir, uniqueDownloadName(name));
+                            InputStream in = getContentResolver().openInputStream(doc);
+                            if (in == null) continue;
+                            OutputStream out = new FileOutputStream(dest);
+                            pump(in, out);
+                            out.close();
+                            in.close();
+                            done.add(id);
+                            copied++;
+                        }
+                    }
+                    while (done.size() > 500) {
+                        done.remove(done.iterator().next());
+                    }
+                    prefs().edit().putStringSet("watch_imported", done).apply();
+                } catch (Throwable ignored) {}
+                if (copied > 0) {
+                    final int n = copied;
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (web != null) {
+                                web.evaluateJavascript(
+                                        "window.__onImported&&window.__onImported(" + n + ")", null);
+                            }
+                        }
+                    });
+                }
+            }
+        }, "reel-watch").start();
+    }
+
+    private String lanIpAddress() {
+        try {
+            java.net.DatagramSocket s = new java.net.DatagramSocket();
+            s.connect(java.net.InetAddress.getByName("8.8.8.8"), 80);
+            String ip = s.getLocalAddress().getHostAddress();
+            s.close();
+            if (ip != null && !ip.isEmpty()) return ip;
+        } catch (Throwable ignored) {}
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ifs =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            while (ifs != null && ifs.hasMoreElements()) {
+                java.net.NetworkInterface ni = ifs.nextElement();
+                java.util.Enumeration<java.net.InetAddress> addrs = ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    java.net.InetAddress a = addrs.nextElement();
+                    if (!a.isLoopbackAddress() && a instanceof java.net.Inet4Address) {
+                        return a.getHostAddress();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "127.0.0.1";
+    }
+
     private String queryDisplayName(Uri uri) {
         try (android.database.Cursor c = getContentResolver().query(uri, null, null, null, null)) {
             if (c != null && c.moveToFirst()) {
@@ -1129,6 +1244,7 @@ public class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (req == 73) { handleImportResult(res, data); return; }
         if (req == 74) { handleStoryGrabResult(res); return; }
+        if (req == 75) { handleWatchFolderPick(res, data); return; }
         if (req != REQ_IG_LOGIN) return;
         boolean ok = res == RESULT_OK && data != null && data.getBooleanExtra("loggedIn", false);
         // Tell the web UI the instant the login window closes (it also re-polls
@@ -1218,8 +1334,9 @@ public class MainActivity extends Activity {
 
     private void handleIntent(Intent intent) {
         if (intent == null) return;
+        String action = intent.getAction();
         // Home-screen shortcuts: reel://new and reel://library -> deep-link into the UI.
-        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+        if (Intent.ACTION_VIEW.equals(action)) {
             Uri data = intent.getData();
             if (data != null && "reel".equals(data.getScheme())) {
                 String host = data.getHost() == null ? "" : data.getHost();
@@ -1229,20 +1346,187 @@ public class MainActivity extends Activity {
                 intent.setAction(null);
                 return;
             }
+            // Open-with files (system chooser -> Reel): import + preview.
+            if (data != null && ("content".equals(data.getScheme()) || "file".equals(data.getScheme()))) {
+                java.util.List<Uri> one = new java.util.ArrayList<>();
+                one.add(data);
+                importSharedUris(one, intent.getType());
+                intent.setAction(null);
+                return;
+            }
         }
-        if (!Intent.ACTION_SEND.equals(intent.getAction())) return;
-        if (!"text/plain".equals(intent.getType())) return;
-        String link = firstUrl(intent.getStringExtra(Intent.EXTRA_TEXT));
-        if (link == null) {
-            toast("Bu ulanishda havola yoРІР‚Вq");
-            return;
+        if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            String type = intent.getType() == null ? "" : intent.getType();
+            java.util.List<Uri> streams = sharedStreamUris(intent);
+            if (!streams.isEmpty() && (type.startsWith("video/") || type.startsWith("image/")
+                    || type.startsWith("audio/")
+                    || Intent.ACTION_SEND_MULTIPLE.equals(action))) {
+                importSharedUris(streams, type);
+                intent.setAction(null);
+                return;
+            }
+            if ("text/plain".equals(type)) {
+                if (!streams.isEmpty()) {
+                    // Shared .txt/.m3u file: pull every link inside into the batch.
+                    importTextStreamForLinks(streams.get(0));
+                    intent.setAction(null);
+                    return;
+                }
+                String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+                java.util.List<String> urls = allUrls(text);
+                if (urls.size() > 1) {
+                    queueBatchUrls(urls);
+                    intent.setAction(null);
+                    return;
+                }
+                String link = urls.isEmpty() ? null : urls.get(0);
+                if (link == null) {
+                    toast("Bu ulanishda havola yo‘q");
+                    return;
+                }
+                if (!serverReady) {
+                    pendingShare = link;      // boot() picks it up once the engine is up
+                    return;
+                }
+                routeShare(link);
+                intent.setAction(null);
+                return;
+            }
+            if (!streams.isEmpty()) {
+                importSharedUris(streams, type);
+                intent.setAction(null);
+            }
         }
-        if (!serverReady) {
-            pendingShare = link;      // boot() picks it up once the engine is up
-            return;
+    }
+
+    private java.util.List<String> allUrls(String text) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (text == null) return out;
+        java.util.regex.Matcher m = URL_IN_TEXT.matcher(text);
+        while (m.find()) {
+            String u = m.group();
+            if (!out.contains(u)) out.add(u);
         }
-        routeShare(link);
-        intent.setAction(null);
+        return out;
+    }
+
+    private java.util.List<Uri> sharedStreamUris(Intent intent) {
+        java.util.List<Uri> out = new java.util.ArrayList<>();
+        try {
+            if (intent.getClipData() != null) {
+                for (int i = 0; i < intent.getClipData().getItemCount(); i++) {
+                    Uri u = intent.getClipData().getItemAt(i).getUri();
+                    if (u != null) out.add(u);
+                }
+            }
+        } catch (Throwable ignored) {}
+        if (out.isEmpty()) {
+            try {
+                Uri u = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (u != null) out.add(u);
+            } catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    private void queueBatchUrls(java.util.List<String> urls) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < Math.min(urls.size(), 8); i++) {
+            if (i > 0) sb.append("\n");
+            sb.append(urls.get(i));
+        }
+        pendingRoute = "/?batch=" + Uri.encode(sb.toString());
+        maybeNavigatePendingRoute();
+    }
+
+    private void importTextStreamForLinks(final Uri uri) {
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    InputStream in = getContentResolver().openInputStream(uri);
+                    if (in == null) return;
+                    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                    byte[] chunk = new byte[8192];
+                    int total = 0;
+                    int n;
+                    while ((n = in.read(chunk)) > 0 && total < 1024 * 1024) {
+                        buf.write(chunk, 0, n);
+                        total += n;
+                    }
+                    in.close();
+                    final java.util.List<String> urls = allUrls(buf.toString("UTF-8"));
+                    if (!urls.isEmpty()) {
+                        runOnUiThread(new Runnable() {
+                            @Override public void run() { queueBatchUrls(urls); }
+                        });
+                    }
+                } catch (Exception ignored) {}
+            }
+        }, "reel-share-text").start();
+    }
+
+    private String uniqueDownloadName(String name) {
+        File dir = new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel");
+        String clean = name == null ? "" : name.replace("/", "_").replace("\\", "_").replace("..", "").trim();
+        if (clean.isEmpty()) clean = "import_" + System.currentTimeMillis();
+        File f = new File(dir, clean);
+        int n = 0;
+        while (f.exists()) {
+            n++;
+            f = new File(dir, n + "_" + clean);
+        }
+        return f.getName();
+    }
+
+    private String routeForImported(String name, String mime) {
+        String lower = name.toLowerCase();
+        if (mime != null && mime.startsWith("image/")) return "/?img=" + Uri.encode(name);
+        if ((mime != null && mime.startsWith("text/"))
+                || lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".log")) {
+            return "/?text=" + Uri.encode(name);
+        }
+        return "/?play=" + Uri.encode(name);
+    }
+
+    private void importSharedUris(final java.util.List<Uri> uris, final String mimeHint) {
+        if (uris == null || uris.isEmpty()) return;
+        final Uri first = uris.get(0);
+        String disp = queryDisplayName(first);
+        if (disp == null || disp.isEmpty()) disp = "import_" + System.currentTimeMillis();
+        final String firstName = uniqueDownloadName(disp);
+        final String mime = (mimeHint != null && !mimeHint.isEmpty())
+                ? mimeHint : getContentResolver().getType(first);
+        pendingRoute = routeForImported(firstName, mime);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                File dir = new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel");
+                dir.mkdirs();
+                boolean isFirst = true;
+                for (Uri u : uris) {
+                    try {
+                        String dn = isFirst ? firstName : uniqueDownloadName(queryDisplayName(u));
+                        File dest = new File(dir, dn);
+                        InputStream in = getContentResolver().openInputStream(u);
+                        if (in == null) continue;
+                        OutputStream out = new FileOutputStream(dest);
+                        pump(in, out);
+                        out.close();
+                        in.close();
+                    } catch (Exception ignored) {}
+                    isFirst = false;
+                }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() { maybeNavigatePendingRoute(); }
+                });
+            }
+        }, "reel-share-import").start();
+    }
+
+    private void maybeNavigatePendingRoute() {
+        if (pendingRoute == null || web == null || !uiLoaded) return;
+        String r = pendingRoute;
+        pendingRoute = null;
+        web.loadUrl("http://" + LOCAL + r);
     }
 
     /** Share entry point: a floating mini-card over the source app when we may
@@ -1729,6 +2013,48 @@ public class MainActivity extends Activity {
                     } catch (Throwable ignored) {}
                 }
             });
+        }
+
+        /** LAN sharing toggle: prefs + pointer file the server re-reads per
+            request (lan_mode.txt). External callers stay read-only. */
+        @JavascriptInterface
+        public void setLanMode(final boolean on) {
+            prefs().edit().putBoolean("lan_mode", on).apply();
+            try {
+                File pf = new File(new File(getFilesDir(), "reel"), "lan_mode.txt");
+                pf.getParentFile().mkdirs();
+                FileOutputStream fos = new FileOutputStream(pf);
+                fos.write((on ? "1" : "0").getBytes("UTF-8"));
+                fos.close();
+            } catch (Throwable ignored) {}
+        }
+
+        @JavascriptInterface
+        public String lanAddress() {
+            return "http://" + lanIpAddress() + ":" + PORT;
+        }
+
+        /** Pick a gallery folder to watch (SAF tree, persistable grant). */
+        @JavascriptInterface
+        public void pickWatchFolder() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                        startActivityForResult(i, 75);
+                    } catch (Throwable ignored) {
+                        toast("Papka tanlash ochilmadi");
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String watchFolderStatus() {
+            String n = prefs().getString("watch_name", "");
+            return n == null ? "" : n;
         }
 
         /** Instagram cookie profile switch (Settings): remembers the active

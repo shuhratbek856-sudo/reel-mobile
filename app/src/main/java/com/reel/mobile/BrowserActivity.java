@@ -132,7 +132,14 @@ public class BrowserActivity extends Activity {
         web.setDownloadListener(new DownloadListener() {
             @Override public void onDownloadStart(String url, String userAgent,
                     String contentDisposition, String mimeType, long contentLength) {
-                downloadViaManager(url, userAgent, contentDisposition, mimeType, contentLength);
+                // Media downloads land in the Reel library (engine job with
+                // headers); everything else keeps the system DownloadManager.
+                if (mimeType != null && (mimeType.startsWith("video/")
+                        || mimeType.startsWith("audio/") || mimeType.startsWith("image/"))) {
+                    fireStream(url, "best");
+                } else {
+                    downloadViaManager(url, userAgent, contentDisposition, mimeType, contentLength);
+                }
             }
         });
         web.setWebViewClient(new WebViewClient() {
@@ -280,11 +287,43 @@ public class BrowserActivity extends Activity {
             row.setTextColor(TXT);
             row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             row.setPadding(dp(6), dp(10), dp(6), dp(10));
-            row.setOnClickListener(v -> fire("/api/download",
-                    "{\"url\":\"" + esc(url) + "\",\"preset\":\"best\",\"opts\":{}}"));
+            row.setOnClickListener(v -> onSniffedTap(url));
             list.addView(row, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+    }
+
+    /** Sniffed stream tapped: adaptive streams get a quality picker, direct
+        files download straight into the Reel library with page headers. */
+    private void onSniffedTap(final String url) {
+        String u = url.toLowerCase();
+        if (u.contains(".m3u8") || u.contains(".mpd")) {
+            final String[] labels = {"Eng yaxshi", "1080p", "720p", "480p", "360p"};
+            final String[] presets = {"best", "1080", "720", "480", "360"};
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("Sifatni tanlang")
+                    .setItems(labels, (d, w) -> fireStream(url, presets[w]))
+                    .setNegativeButton("Bekor", null)
+                    .show();
+        } else {
+            fireStream(url, "best");
+        }
+    }
+
+    /** Library download carrying the page's UA/referer/cookies so signed
+        stream URLs keep working after the tab moves on. */
+    private void fireStream(final String url, final String preset) {
+        String ref = web.getUrl() == null ? "" : web.getUrl();
+        String cookie = "";
+        try { cookie = CookieManager.getInstance().getCookie(url); } catch (Exception ignored) {}
+        if (cookie == null) cookie = "";
+        String ua = web.getSettings().getUserAgentString();
+        String body = "{\"url\":\"" + esc(url) + "\",\"preset\":\"" + preset
+                + "\",\"opts\":{\"httpHeaders\":{"
+                + "\"User-Agent\":\"" + esc(ua) + "\","
+                + "\"Referer\":\"" + esc(ref) + "\","
+                + "\"Cookie\":\"" + esc(cookie) + "\"}}}";
+        fire("/api/download", body);
     }
 
     private void fire(final String path, final String body) {
@@ -357,7 +396,7 @@ public class BrowserActivity extends Activity {
         main.postDelayed(new Runnable() {
             @Override public void run() {
                 try { writer.join(4000); } catch (InterruptedException ignored) { }
-                fire("/api/download", "{\"url\":\"" + esc(url) + "\",\"preset\":\"best\",\"opts\":{}}");
+                fireStream(url, "best");
             }
         }, 250);
     }

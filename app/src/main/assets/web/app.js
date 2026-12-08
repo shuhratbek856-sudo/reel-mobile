@@ -3146,6 +3146,38 @@ if ($("pm-trim")) $("pm-trim").addEventListener("click", () => runConvert("trim"
 if ($("pm-scale")) $("pm-scale").addEventListener("click", () => runConvert("scale", { width: 480 }, "Kichraytirish"));
 
 /* ---------- media preview sheet (v3.2) ---------- */
+/* ---------- v4.46.3 (unreleased): open-with imported files ---------- */
+async function openImportedFile(name, kind) {
+  wakeEngine();
+  await waitEngineReady(20000);
+  const src = "/media/" + encodeURIComponent(name);
+  for (let i = 0; i < 30; i++) {
+    try {
+      const r = await fetch(src, { headers: { Range: "bytes=0-0" } });
+      if (r.ok || r.status === 206) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  if (kind === "image") openMediaPreview(name, name);
+  else if (kind === "text") openTextPreview(name);
+  else openPlayer(src, name, /\.(mp3|m4a|aac|flac|ogg|opus|wav)$/i.test(name));
+}
+async function openTextPreview(name) {
+  try {
+    const r = await fetch("/media/" + encodeURIComponent(name));
+    const t = await r.text();
+    $("text-title").textContent = name;
+    $("text-body").textContent = t.slice(0, 200000);
+    $("text-sheet").hidden = false;
+    $("sheet-scrim").hidden = false;
+  } catch { toast("✕ Matn ochilmadi"); }
+}
+function closeTextSheet() {
+  $("text-sheet").hidden = true;
+  if ($("player").hidden) $("sheet-scrim").hidden = true;
+}
+if ($("text-close")) $("text-close").addEventListener("click", closeTextSheet);
+
 function openMediaPreview(name, title) {
   bumpPlay(name);
   state.mediaPreview = name;
@@ -3245,6 +3277,7 @@ $("sheet-scrim").addEventListener("click", () => {
   if (!$("confirm-sheet").hidden) closeConfirm();
   else if (!$("search-sheet").hidden) closeSearch();
   else if (!$("media-sheet").hidden) closeMediaPreview();
+  else if (!$("text-sheet").hidden) closeTextSheet();
   else if (!$("rename-sheet").hidden) closeRename();
   else if (!$("vopt-sheet").hidden) closeVOptions();
   else if (!$("preset-sheet").hidden) closePicker();
@@ -3256,6 +3289,7 @@ document.addEventListener("keydown", (e) => {
   if (!$("pmenu").hidden) closeMenu();
   else if (!$("confirm-sheet").hidden) closeConfirm();
   else if (!$("media-sheet").hidden) closeMediaPreview();
+  else if (!$("text-sheet").hidden) closeTextSheet();
   else if (!$("rename-sheet").hidden) closeRename();
   else if (!$("vopt-sheet").hidden) closeVOptions();
   else if (!$("preset-sheet").hidden) closePicker();
@@ -4304,6 +4338,108 @@ window.__onStoryImported = (n) => {
   }
 };
 
+/* ---------- v4.46.3 (unreleased): converter hub, LAN mode, folder watch ---------- */
+let convSel = new Set();
+let convRecipe = "compress";
+async function pollJobDone(id) {
+  for (let i = 0; i < 240; i++) {
+    try {
+      const s = await api.get("/api/progress?job=" + id);
+      if (s.status === "done") return { ok: true };
+      if (s.status === "error" || s.status === "cancelled") return { error: s.error || "xato" };
+    } catch {}
+    await new Promise((r) => setTimeout(r, 900));
+  }
+  return { error: "timeout" };
+}
+async function convRunOne(file) {
+  switch (convRecipe) {
+    case "compress": return api.post("/api/convert", { file, op: "scale", params: { width: 480 } });
+    case "mp3": return api.post("/api/convert", { file, op: "audio", params: { format: "mp3" } });
+    case "mp3cover": return api.post("/api/convert", { file, op: "mp3cover", params: {} });
+    case "gif": return api.post("/api/gif", { file, mode: "smart", dur: 5 });
+    case "sub": return api.post("/api/convert", { file, op: "burnsub", params: { lang: "en", size: 24, color: "white", pos: "bottom" } });
+    case "story": {
+      const r = await api.post("/api/tool", { file, tool: "crop_916", params: {} });
+      if (r.error || !r.jobId) return { error: r.error || "topilmadi" };
+      return pollJobDone(r.jobId);
+    }
+  }
+  return { error: "?" };
+}
+async function openConv() {
+  openSheetEl($("conv-sheet"));
+  const list = $("conv-files");
+  list.textContent = "Yuklanmoqda…";
+  convSel = new Set();
+  try {
+    const [v, a] = await Promise.all([api.get("/api/library?kind=video"), api.get("/api/library?kind=audio")]);
+    const files = [].concat(v.files || [], a.files || []);
+    list.textContent = "";
+    if (!files.length) { list.textContent = "Fayllar yo'q"; return; }
+    for (const f of files) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "picker-row";
+      b.innerHTML = `<span>${esc(f.name)}</span><small>${fmtBytes(f.size || 0)}</small>`;
+      b.addEventListener("click", () => {
+        if (convSel.has(f.name)) { convSel.delete(f.name); b.classList.remove("is-on"); }
+        else { convSel.add(f.name); b.classList.add("is-on"); }
+      });
+      list.appendChild(b);
+    }
+  } catch (ex) { list.textContent = "✕ " + ex.message; }
+}
+if ($("lib-conv")) $("lib-conv").addEventListener("click", openConv);
+if ($("conv-cancel")) $("conv-cancel").addEventListener("click", () => closeSheetEl($("conv-sheet")));
+document.querySelectorAll("#conv-recipes .brate").forEach((b) => b.addEventListener("click", () => {
+  convRecipe = b.dataset.recipe;
+  document.querySelectorAll("#conv-recipes .brate").forEach((x) => x.classList.toggle("is-on", x === b));
+}));
+if ($("conv-go")) $("conv-go").addEventListener("click", async () => {
+  const files = [...convSel];
+  if (!files.length) { toast("○ Fayl tanlanmadi"); return; }
+  const st = $("conv-status");
+  let ok = 0;
+  for (let i = 0; i < files.length; i++) {
+    if (st) { st.hidden = false; st.textContent = `${i + 1}/${files.length}: ${files[i]}`; }
+    try { const r = await convRunOne(files[i]); if (r && (r.ok || r.name)) ok++; } catch {}
+  }
+  if (st) st.hidden = true;
+  toast(`✓ Konverter tugadi: ${ok}/${files.length}`);
+  state.libCache = {};
+  loadLibrary();
+  loadStorage();
+});
+
+wireSwitch("sw-lan", "rm.lanmode", (on) => {
+  try { if (window.ReelBridge && ReelBridge.setLanMode) ReelBridge.setLanMode(on); } catch {}
+  paintLanAddr();
+});
+function paintLanAddr() {
+  const el = $("lan-addr"); if (!el) return;
+  if (store.get("rm.lanmode") !== "1") { el.hidden = true; return; }
+  let addr = "";
+  try { if (window.ReelBridge && ReelBridge.lanAddress) addr = ReelBridge.lanAddress(); } catch {}
+  el.hidden = false;
+  el.textContent = addr ? `Manzil: ${addr} · Fayl yuborish: ${addr}/lan-upload.html` : "LAN yoqildi";
+}
+paintLanAddr();
+
+function paintWatchStatus() {
+  const b = $("watch-folder"); if (!b) return;
+  let n = "";
+  try { if (window.ReelBridge && ReelBridge.watchFolderStatus) n = ReelBridge.watchFolderStatus(); } catch {}
+  b.textContent = n ? ("Papka: " + n) : "Papka kuzatish: tanlanmagan";
+}
+if ($("watch-folder")) $("watch-folder").addEventListener("click", () => {
+  try {
+    if (window.ReelBridge && ReelBridge.pickWatchFolder) ReelBridge.pickWatchFolder();
+    else toast("✕ Faqat ilovada ishlaydi");
+  } catch { toast("✕ Papka tanlash ochilmadi"); }
+  setTimeout(paintWatchStatus, 2000);
+});
+paintWatchStatus();
+
 /* ---------- upload config (settings) ---------- */
 async function loadUploadConfig() {
   try {
@@ -4632,6 +4768,24 @@ document.addEventListener("visibilitychange", () => {
   watchedAutoDelete();
   setInterval(() => { if (inNightWindow()) flushNetQueue(); }, 60000);
   await capReattach();
+  const batchUrls = (sp.get("batch") || "").split("\n").map((s) => s.trim()).filter(Boolean);
+  for (const u of batchUrls.slice(0, 8)) {
+    try {
+      const p = await api.post("/api/probe", { url: u });
+      state.batch.push({
+        id: ++capSeq, url: u, title: p.title || u, thumb: p.thumbnail || "",
+        heights: (p.heights || []).map(String), video: capDefaultVideo(p.heights), audio: null,
+        jobId: null, status: "ready", ts: Date.now(), detail: "", pct: null, file: "", error: "", opts: {},
+      });
+    } catch {}
+  }
+  if (batchUrls.length) {
+    state.capAsk = true;
+    capSave(); renderCap(); capChrome();
+    openCap({ mini: false, url: "" });
+  }
+  const playName = sp.get("play") || sp.get("img") || sp.get("text");
+  if (playName) openImportedFile(playName, sp.get("img") ? "image" : sp.get("text") ? "text" : "media");
 
   /* The sheet is share-only. It reappears by itself in exactly two cases: a
      fresh share, or work that is genuinely still open — capRestore() already

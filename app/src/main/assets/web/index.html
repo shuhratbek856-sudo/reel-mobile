@@ -204,6 +204,7 @@
             <button class="lib-tool-btn" id="lib-grid" type="button" aria-pressed="false" aria-label="Panjarali ko'rinish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg></button>
             <button class="lib-tool-btn" id="lib-import" type="button" aria-label="Galereyadan import" title="Galereyadan import"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></button>
             <button class="lib-tool-btn" id="lib-mypl" type="button" aria-label="Mening playlistlarim" title="Mening playlistlarim"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
+            <button class="lib-tool-btn" id="lib-conv" type="button" aria-label="Konverter" title="Konverter"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4L4 7l3 3"/><path d="M4 7h16"/><path d="M17 20l3-3-3-3"/><path d="M20 17H4"/></svg></button>
             <button class="lib-tool-btn" id="lib-dedupe" type="button" aria-label="Takrorlarni tozalash" title="Takrorlarni tozalash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.8 7V5.4A1.9 1.9 0 0 1 11.7 3.5h.6a1.9 1.9 0 0 1 1.9 1.9V7"/><path d="M6.7 7l.7 11.2A2.1 2.1 0 0 0 9.5 20.2h5a2.1 2.1 0 0 0 2.1-2L17.3 7"/><path d="M10 11v5M14 11v5"/></svg></button>
           </div>
           <div class="file-list" id="file-list"></div>
@@ -347,6 +348,7 @@
               <div class="repo-row repo-row--stack">
                 <button class="btn btn--secondary btn--mini" id="org-date" type="button">Sana bo‘yicha tartiblash</button>
                 <button class="btn btn--ghost btn--mini" id="watch-auto" type="button">Ko‘rilganlar avto-tozalash: o‘chiq</button>
+                <button class="btn btn--secondary btn--mini" id="watch-folder" type="button">Papka kuzatish: tanlanmagan</button>
               </div>
             </div>
             <div class="field">
@@ -427,6 +429,14 @@
                 <button class="btn btn--ghost btn--mini" id="export-m3u" type="button">M3U eksport</button>
                 <button class="btn btn--ghost btn--mini" id="export-links" type="button">Havolalar ro‘yxati</button>
               </div>
+            </div>
+            <div class="field">
+              <div class="field-row field-toggle">
+                <span class="t">LAN tarqatish (TV/brauzer)</span>
+                <button class="switch" id="sw-lan" role="switch" aria-checked="false" type="button" aria-label="LAN tarqatish"><i></i></button>
+              </div>
+              <small id="lan-addr" hidden></small>
+              <small>Yoniq bo‘lsa uy Wi-Fi’sidagi qurilmalar kutubxonani faqat ko‘ra oladi (o‘chirish/yuklash yopiq). Fayl tashlash sahifasi: <b>/lan-upload.html</b></small>
             </div>
             <div class="field" id="engine-field">
               <div class="field-row"><span class="t">Dvigatel (yt-dlp)</span></div>
@@ -669,6 +679,36 @@
         <p class="lock-sub">Davom etish uchun PIN kiriting</p>
         <input id="lock-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="PIN">
         <button class="btn btn--primary" id="lock-go" type="button">Ochish</button>
+      </div>
+
+      <!-- converter hub -->
+      <div class="picker-sheet" id="conv-sheet" hidden role="dialog" aria-modal="true" aria-label="Konverter">
+        <div class="picker-grabber" aria-hidden="true"></div>
+        <p class="picker-title">Konverter</p>
+        <div class="picker-list pl-list" id="conv-files"></div>
+        <div class="brate-chips" id="conv-recipes" style="margin-top:10px">
+          <button class="brate is-on" data-recipe="compress" type="button">Siqish</button>
+          <button class="brate" data-recipe="story" type="button">9:16</button>
+          <button class="brate" data-recipe="mp3" type="button">MP3</button>
+          <button class="brate" data-recipe="mp3cover" type="button">MP3+muqova</button>
+          <button class="brate" data-recipe="gif" type="button">GIF</button>
+          <button class="brate" data-recipe="sub" type="button">Subtitr</button>
+        </div>
+        <p class="v-size" id="conv-status" hidden></p>
+        <div class="pl-actions">
+          <button class="btn btn--secondary" id="conv-cancel" type="button">Bekor</button>
+          <button class="btn btn--primary" id="conv-go" type="button">Boshlash</button>
+        </div>
+      </div>
+
+      <!-- text file preview -->
+      <div class="picker-sheet" id="text-sheet" hidden role="dialog" aria-modal="true" aria-label="Matn">
+        <div class="picker-grabber" aria-hidden="true"></div>
+        <p class="picker-title" id="text-title">Matn</p>
+        <pre id="text-body"></pre>
+        <div class="pl-actions">
+          <button class="btn btn--secondary" id="text-close" type="button">Yopish</button>
+        </div>
       </div>
 
       <div class="player" id="player" hidden tabindex="-1" role="dialog" aria-label="Pleyer" aria-modal="true">

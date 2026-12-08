@@ -88,7 +88,9 @@ def start(files_dir, native_lib_dir, download_dir, web_dir, port, ig_profile_fil
     import server  # noqa: E402  (must come after os.environ is set)
 
     _log("server loaded, local=%s port=%s" % (server.LOCAL_MODE, port))
-    server.serve(host="127.0.0.1", port=port)
+    # Bind all interfaces; _authorized() in server.py rejects non-loopback
+    # callers unless LAN mode (lan_mode.txt pointer) is on, read-only scope.
+    server.serve(host="0.0.0.0", port=port)
 
 
 def warm():

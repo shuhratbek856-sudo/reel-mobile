@@ -453,6 +453,15 @@ def sanitize_opts(body: dict) -> dict:
         out["audio_bitrate"] = str(o["audio_bitrate"]).strip()
     if o.get("playlist"):
         out["playlist"] = True
+    hh = o.get("httpHeaders")
+    if isinstance(hh, dict):
+        clean_h = {}
+        for k in ("User-Agent", "Referer", "Cookie"):
+            v = str(hh.get(k) or "").replace("\r", " ").replace("\n", " ").strip()
+            if v and len(v) <= 4096:
+                clean_h[k] = v
+        if clean_h:
+            out["httpHeaders"] = clean_h
     try:
         csf = float(o.get("clipStart"))
         cef = float(o.get("clipEnd"))
@@ -545,6 +554,9 @@ def ydl_opts_for(job: "Job") -> dict:
     ac = str(o.get("altClient", "")).strip()
     if ac:
         extra["extractor_args"] = {"youtube": {"player_client": [ac]}}
+
+    if o.get("httpHeaders"):
+        extra["http_headers"] = o["httpHeaders"]
 
     # Clip range (download only start..end of the media).
     if o.get("clipStart") is not None and o.get("clipEnd") is not None:
@@ -722,6 +734,14 @@ IG_DESKTOP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 # historical cookies.txt; profile 2 uses cookies2.txt. Switched at runtime via
 # POST /api/auth/profile (and mirrored into prefs for the Java login screens).
 IG_PROFILE = {"file": "cookies2.txt" if os.environ.get("REEL_IG_PROFILE") == "cookies2.txt" else "cookies.txt"}
+
+
+def _lan_mode() -> bool:
+    """LAN sharing on/off (Settings toggle writes lan_mode.txt pointer)."""
+    try:
+        return (DATA / "lan_mode.txt").read_text(encoding="utf-8", errors="ignore").strip() == "1"
+    except OSError:
+        return False
 
 
 def _ig_cookie_path() -> Path:
@@ -1835,6 +1855,14 @@ def convert_media(file: str, op: str, p: dict) -> dict:
                     "[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[a]",
                     "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac",
                     "-shortest", str(out)]
+        elif op == "mp3cover":
+            out = DOWNLOAD_DIR / f"{src.stem[:60]}_cover{stamp}.mp3"
+            args = ["-y", "-i", str(src), "-i", str(src),
+                    "-map", "0:a", "-map", "1:v:0", "-frames:v", "1",
+                    "-c:a", "libmp3lame", "-q:a", "2", "-c:v", "mjpeg",
+                    "-id3v2_version", "3",
+                    "-metadata:s:v", "title=Album cover",
+                    "-metadata:s:v", "comment=Cover (front)", str(out)]
         elif op == "burnsub":
             lang = str(p.get("lang", "en") or "en").lower()
             side = None
@@ -2878,6 +2906,26 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             if host not in {"localhost", ""}:
                 return False
+        # Remote (non-loopback) callers: only in LAN mode, read-only scope
+        # (static UI, library/thumb/media reads, status) + the PUT upload
+        # endpoint. Everything else stays loopback-only.
+        try:
+            remote = ipaddress.ip_address(self.client_address[0])
+            is_loop = remote.is_loopback
+        except ValueError:
+            is_loop = False
+        if not is_loop:
+            if not _lan_mode():
+                return False
+            path = urlsplit(self.path).path
+            if path == "/api/lan-put" and self.command == "PUT":
+                pass
+            elif self.command not in ("GET", "HEAD"):
+                return False
+            elif path.startswith("/api/") and path not in (
+                    "/api/init", "/api/library", "/api/thumb",
+                    "/api/progress", "/api/jobs", "/api/export.m3u"):
+                return False
         if TOKEN:
             return (self.headers.get("X-Reel-Token") or "") == TOKEN
         return True
@@ -2903,6 +2951,8 @@ class Handler(BaseHTTPRequestHandler):
             self._guarded(lambda: self._get_media(path))
         elif path.startswith("/apk/"):
             self._guarded(lambda: self._get_apk(path))
+        elif path == "/lan-upload.html":
+            self._guarded(lambda: self._get_lan_upload())
         else:
             self._guarded(lambda: self._get_static(path))
 
@@ -2919,6 +2969,41 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._guarded(lambda: self._get_static(path, head_only=True))
 
+
+    def do_PUT(self) -> None:  # noqa: N802
+        # LAN-mode file upload (phone library receives PC/browser files).
+        if not self._authorized():
+            return self._json({"error": "not authorized"}, 403)
+        path = urlsplit(self.path).path
+        if path != "/api/lan-put":
+            return self._json({"error": "not found"}, 404)
+        qs = parse_qs(urlsplit(self.path).query)
+        raw_name = qs.get("name", ["upload"])[0]
+        name = Path(raw_name).name.replace("\\", "_").replace("/", "_").strip("._ ") or "upload"
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > 500 * 1024 * 1024:
+            return self._json({"error": "O'lcham noto'g'ri"}, 400)
+        DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+        dest = DOWNLOAD_DIR / name
+        n = 0
+        while dest.exists():
+            n += 1
+            dest = DOWNLOAD_DIR / f"{Path(name).stem}_{n}{Path(name).suffix}"
+        try:
+            remaining = length
+            with dest.open("wb") as fh:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(256 * 1024, remaining))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    remaining -= len(chunk)
+            return self._json({"ok": True, "name": dest.name, "size": length - remaining})
+        except OSError as exc:
+            return self._json({"error": str(exc)[:200]}, 500)
 
     def do_POST(self) -> None:  # noqa: N802
         if not self._authorized():
@@ -2993,6 +3078,19 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"error": "file kerak"}, 400)
                 return self._json(whisper_transcribe(file, str(body.get("lang", "") or ""),
                                                      str(body.get("model", "base"))))
+            if path == "/api/tool":
+                file = str(body.get("file", "")).strip()
+                tool = str(body.get("tool", "")).strip().lower()
+                if not file or not tool:
+                    return self._json({"error": "file/tool kerak"}, 400)
+                params = body.get("params") if isinstance(body.get("params"), dict) else {}
+                return self._json(_start_tool_job(file, tool, params))
+            if path == "/api/edit":
+                file = str(body.get("file", "")).strip()
+                if not file:
+                    return self._json({"error": "file kerak"}, 400)
+                params = body.get("params") if isinstance(body.get("params"), dict) else {}
+                return self._json(edit_media(file, params))
             if path == "/api/convert":
                 file = str(body.get("file", "")).strip()
                 op = str(body.get("op", "")).strip().lower()
@@ -3190,6 +3288,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/app":
             # the Android shell asks only this, and only on start/resume
             return self._json(app_manifest())
+        if path == "/api/tools":
+            return self._json({"tools": tools_catalog()})
         if path == "/api/engine":
             return self._json(engine_status())
         if path == "/api/ffmpeg":
@@ -3391,6 +3491,26 @@ class Handler(BaseHTTPRequestHandler):
                     break
                 remaining -= len(chunk)
                 self.wfile.write(chunk)
+
+    def _get_lan_upload(self) -> None:
+        page = ("<!doctype html><html lang=\"uz\"><head><meta charset=\"utf-8\">"
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                "<title>Reel — fayl yuborish</title></head>"
+                "<body style=\"font-family:system-ui;padding:24px;max-width:480px;margin:auto\">"
+                "<h2>Reelga fayl yuborish</h2><p>Fayl tanlang — u telefondagi Reel kutubxonasiga tushadi.</p>"
+                "<input type=\"file\" id=\"f\"><button id=\"b\">Yuborish</button><p id=\"s\"></p>"
+                "<script>document.getElementById('b').onclick=async()=>{"
+                "const f=document.getElementById('f').files[0];if(!f)return;"
+                "const s=document.getElementById('s');s.textContent='Yuborilmoqda…';"
+                "try{const r=await fetch('/api/lan-put?name='+encodeURIComponent(f.name),{method:'PUT',body:f});"
+                "s.textContent=r.ok?'✓ Yuborildi':'✕ Xato '+r.status;}catch(e){s.textContent='✕ '+e.message;}};</script>"
+                "</body></html>")
+        body = page.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def _get_static(self, path: str, *, head_only: bool = False) -> None:
         if path in ("/", "", "/share", "/share/"):

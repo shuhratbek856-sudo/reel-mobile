@@ -327,10 +327,50 @@ User re-reported story failure after 4.46.1. Fixes on top of the above:
 - An independent subagent audit of the whole story path was launched
   (ses_daa0f6577ffezL0iDcHPD3hxCE); incorporate its findings before release.
 - Verified: node --check PASS, python ast.parse PASS, assembleArm64Release PASS.
-  Still NOT committed/pushed/released; version in working tree build.gradle is
-  currently 4.46.3/20083 UNCOMMITTED (not bumped by this agent in this round —
-  QwenWork to confirm/adjust before release). Installed 4.46.2 users still need
+  Still NOT committed/pushed/released BY THIS AGENT; NOTE working tree has since
+moved: QwenWork committed+pushed 3d7c17a "v4.47.0: integrate opencode 17-feature
+pack + story rounds, design pass" (tag v4.47.0 on origin) and bumped build.gradle
+to 4.47.1/20085 in the working tree. The Top-6 changes below sit UNCOMMITTED on
+top of 3d7c17a for QwenWork's next design pass + release. Installed pre-4.47.0
+users still need
   ONE fresh IG login (session was destroyed by the pre-4.46.1 export bug).
+
+### Top-6 universal additions (still unreleased, same working tree)
+Implemented per subagent universal-audit Top-5 + user-added file-preview item.
+NO version bump by this agent, NO commit/push/tag/release — QwenWork to design-polish
+everything below (expect a full visual pass over every new control/sheet) and release.
+1. **Universal qabul markazi**: SEND/SEND_MULTIPLE media shares import into the library
+   (`importSharedUris`); shared .txt/.m3u streams and multi-URL texts become capture-batch
+   items (`/?batch=` boot handling, probes each, max 8).
+2. **Uy media-serveri (LAN/TV)**: server now binds 0.0.0.0; `_authorized()` allows
+   non-loopback ONLY when `lan_mode.txt` pointer == "1" (written by Bridge.setLanMode),
+   and then read-only (GET static/library/thumb/progress/jobs/export.m3u/init) + the one
+   PUT exception `/api/lan-put` (raw upload, 500MB cap, sanitized unique name).
+   `/lan-upload.html` tiny upload page. Settings → LAN tarqatish switch + address line
+   (Bridge.lanAddress). No QR (user decision: text address is primary; QR would need a
+   new dependency and TVs can't scan).
+3. **Konverter Hub**: dead routes wired — `GET /api/tools` (tools_catalog),
+   `POST /api/tool` (_start_tool_job), `POST /api/edit` (edit_media). New convert op
+   `mp3cover`. Hub sheet (#conv-sheet): multi-file pick + recipes
+   (Siqish=scale480, 9:16=crop_916 tool job, MP3, MP3+muqova, GIF=/api/gif, Subtitr=burnsub
+   defaults), sequential runs with status line, tool jobs polled via /api/progress.
+4. **Oqim tutqich**: BrowserActivity sniffed taps → quality dialog for .m3u8/.mpd,
+   direct files download into the library via fireStream() carrying UA/Referer/Cookie
+   (server sanitize_opts -> httpHeaders -> yt-dlp http_headers, allowlisted keys only);
+   DownloadListener media downloads also route to the library now (non-media keeps
+   system DownloadManager). DRM streams unsupported (stated in UI copy).
+5. **Papka kuzatuvi**: SAF tree pick (persistable, request 75), `scanWatchFolderNow()`
+   copies new video/image/audio docs (≤100/scan, ≤1GB, doc-id dedupe in prefs
+   `watch_imported`, cap 500 ids), runs at pick time and every onCreate.
+6. **File preview / open-with** (user-added): VIEW filters (video/image/audio/text,
+   content+file schemes) + SEND media filters in manifest; handleIntent imports the
+   file and routes `/?play=|/?img=|/?text=` (JS `openImportedFile` waits for engine +
+   file appearance, then player/image sheet/text sheet `#text-sheet`).
+Verified: node --check PASS, python ast.parse PASS, assembleArm64Release PASS
+(compile check only; APK in app/build/outputs must NOT be shipped as-is).
+Still NOT device-tested. QwenWork: design-polish ALL new controls/sheets (LAN field,
+conv sheet, lock/text sheets interactions, widget/tile already exist), bump version,
+build, release, verify latest/download/app.json. User must re-login IG once (above).
 
 ### Story round 3 — independent subagent audit (15 defects) + fixes
 A very-thorough explore subagent audited the whole story path; all ranked defects
