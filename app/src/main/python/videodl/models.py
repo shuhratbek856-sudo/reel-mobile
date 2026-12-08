@@ -32,6 +32,9 @@ class MediaProbe:
     resolution: str = ""
     thumbnail: Optional[str] = None
     available_heights: list[int] = field(default_factory=list)
+    description: str = ""
+    is_live: bool = False
+    chapters: list = field(default_factory=list)
 
 
 @dataclass

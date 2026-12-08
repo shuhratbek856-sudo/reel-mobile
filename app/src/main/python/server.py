@@ -453,6 +453,14 @@ def sanitize_opts(body: dict) -> dict:
         out["audio_bitrate"] = str(o["audio_bitrate"]).strip()
     if o.get("playlist"):
         out["playlist"] = True
+    try:
+        csf = float(o.get("clipStart"))
+        cef = float(o.get("clipEnd"))
+        if 0 <= csf < cef <= 86400:
+            out["clipStart"] = csf
+            out["clipEnd"] = cef
+    except (TypeError, ValueError):
+        pass
     pi = o.get("playlistItem")
     if isinstance(pi, int) and 1 <= pi <= 500:
         out["playlistItem"] = pi
@@ -537,6 +545,12 @@ def ydl_opts_for(job: "Job") -> dict:
     ac = str(o.get("altClient", "")).strip()
     if ac:
         extra["extractor_args"] = {"youtube": {"player_client": [ac]}}
+
+    # Clip range (download only start..end of the media).
+    if o.get("clipStart") is not None and o.get("clipEnd") is not None:
+        extra["download_ranges"] = [{"start_time": float(o["clipStart"]),
+                                      "end_time": float(o["clipEnd"])}]
+        extra["force_keyframes_at_cuts"] = True
 
     # Resume interrupted downloads (yt-dlp continues .part by default).
     extra["continuedl"] = True
@@ -657,6 +671,9 @@ def probe_payload(url: str) -> dict:
         "duration": probe.duration, "resolution": probe.resolution,
         "heights": heights, "thumbnail": probe.thumbnail,
         "isPlaylist": bool(probe.is_playlist), "nEntries": probe.n_entries,
+        "description": getattr(probe, "description", "") or "",
+        "isLive": bool(getattr(probe, "is_live", False)),
+        "chapters": getattr(probe, "chapters", []) or [],
         "resolvedUrl": resolve_url_redirect(url),
     }
     if len(PROBE_CACHE) > 64:
@@ -699,7 +716,7 @@ def _collect_images(info: dict) -> list[str]:
 
 # Desktop UA identical to IgLoginActivity's WebView: an IG session captured
 # under this UA is far less likely to be checkpointed when yt-dlp replays it.
-IG_DESKTOP_UA = ("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 "
+IG_DESKTOP_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                  "(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36")
 # Active Instagram cookie profile (Settings -> Profil 1/2). Profile 1 keeps the
 # historical cookies.txt; profile 2 uses cookies2.txt. Switched at runtime via
@@ -708,7 +725,19 @@ IG_PROFILE = {"file": "cookies2.txt" if os.environ.get("REEL_IG_PROFILE") == "co
 
 
 def _ig_cookie_path() -> Path:
-    return DATA / IG_PROFILE.get("file", "cookies.txt")
+    # Authority is the small pointer file the shell writes on every profile
+    # switch (files/reel/ig_profile.txt), re-read per request — an env var
+    # frozen at engine boot desynced from prefs whenever the switch POST
+    # raced server startup, and the server then read the wrong cookie file.
+    name = ""
+    try:
+        name = (DATA / "ig_profile.txt").read_text(encoding="utf-8", errors="ignore").strip()
+    except OSError:
+        name = ""
+    if name not in ("cookies.txt", "cookies2.txt"):
+        name = IG_PROFILE.get("file", "cookies.txt")
+    IG_PROFILE["file"] = name
+    return DATA / name
 
 
 def _ig_has_session(ck: Path) -> bool:
@@ -724,6 +753,8 @@ def _ig_has_session(ck: Path) -> bool:
                 continue
             body = ln[len("#HttpOnly_"):] if ln.startswith("#HttpOnly_") else ln
             f = body.split("\t")          # domain flag path secure expiry name value
+            if len(f) >= 7 and f[4].strip().isdigit() and int(f[4]) < time.time():
+                continue  # expired cookie (real expiries only; ours are synthetic)
             if len(f) >= 7 and f[5].strip() == "sessionid" and f[6].strip():
                 return True
             if len(f) >= 2 and f[-2].strip() == "sessionid" and f[-1].strip():
@@ -784,6 +815,204 @@ def url_supported(url: str) -> bool:
     except Exception as exc:  # noqa: BLE001
         _log(f"url_supported error: {exc}")
     return False
+
+
+IG_APP_ID = "936619743392459"
+
+
+def _ig_cookie_header(ck: Path) -> str:
+    pairs: dict[str, str] = {}
+    try:
+        lines = ck.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    for ln in lines:
+        ln = ln.strip()
+        if not ln or (ln.startswith("#") and not ln.startswith("#HttpOnly_")):
+            continue
+        body = ln[len("#HttpOnly_"):] if ln.startswith("#HttpOnly_") else ln
+        f = body.split("\t")
+        if len(f) >= 7 and f[6].strip():
+            pairs[f[5].strip()] = f[6].strip()
+    return "; ".join(f"{k}={v}" for k, v in pairs.items())
+
+
+def _ig_fetch_json(url: str, cookie_hdr: str) -> dict:
+    import json as _json
+    import urllib.request
+    headers = {
+        "User-Agent": IG_DESKTOP_UA, "Cookie": cookie_hdr,
+        "X-IG-App-ID": IG_APP_ID, "Accept": "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+    }
+    for part in cookie_hdr.split(";"):
+        kv = part.strip()
+        if kv.startswith("csrftoken="):
+            headers["X-CSRFToken"] = kv[len("csrftoken="):]
+            break
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return _json.loads(resp.read().decode("utf-8", "replace"))
+
+
+def _ig_pick_url(item: dict) -> tuple[str, str]:
+    vids = item.get("video_versions") or []
+    if vids and vids[0].get("url"):
+        return vids[0]["url"], ".mp4"
+    cands = [c for c in ((item.get("image_versions2") or {}).get("candidates") or [])
+             if isinstance(c, dict) and c.get("url")]
+    if cands:
+        best = max(cands, key=lambda c: (c.get("width") or 0) * (c.get("height") or 0))
+        return best["url"], ".jpg"
+    return "", ""
+
+
+def _ig_og_scrape(url: str, cookie_hdr: str) -> dict:
+    """Last server-side resort: og:video / og:image meta of the story page."""
+    import html as _html
+    import urllib.request
+    try:
+        req = urllib.request.Request(url, headers={
+            "User-Agent": IG_DESKTOP_UA, "Cookie": cookie_hdr,
+            "Accept": "text/html",
+        })
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            page = resp.read(2 * 1024 * 1024).decode("utf-8", "replace")
+    except Exception as exc:  # noqa: BLE001
+        _log(f"og scrape failed: {exc!r:.160}")
+        return {}
+
+    def _meta(prop: str) -> str:
+        mm = re.search(rf'property="{re.escape(prop)}"\s+content="([^"]+)"', page)
+        if not mm:
+            mm = re.search(rf'content="([^"]+)"\s+property="{re.escape(prop)}"', page)
+        return mm.group(1) if mm else ""
+
+    vid = _html.unescape(_meta("og:video:secure_url") or _meta("og:video"))
+    img = _html.unescape(_meta("og:image"))
+    item: dict = {}
+    if vid:
+        item["video_versions"] = [{"url": vid}]
+    elif img:
+        item["image_versions2"] = {"candidates": [{"url": img}]}
+    if item:
+        item["pk"] = str(int(time.time()))
+    return item
+
+
+def _ig_import_urls(urls: list) -> dict:
+    """Download media URLs sniffed by the in-app WebView story grab
+    (IgStoryGrabActivity) — last-resort path when both yt-dlp and the IG
+    web APIs reject the session. Host allowlist: IG CDNs only."""
+    import urllib.parse as _up
+    import urllib.request
+    cookie_hdr = _ig_cookie_header(_ig_cookie_path())
+    saved: list[str] = []
+    for i, u in enumerate(urls[:50]):
+        u = str(u or "").strip()
+        if not u.startswith("https://"):
+            continue
+        host = (_up.urlparse(u).hostname or "").lower()
+        if not (host.endswith("cdninstagram.com") or host.endswith("fbcdn.net")
+                or host.endswith("instagram.com")):
+            continue
+        ext = Path(_up.urlparse(u).path).suffix.lower()
+        if ext not in (".mp4", ".jpg", ".jpeg", ".png", ".webp"):
+            ext = ".mp4" if "video" in u else ".jpg"
+        out = DOWNLOAD_DIR / f"hikoya_grab{int(time.time())}_{i}{ext}"
+        try:
+            req = urllib.request.Request(u, headers={
+                "User-Agent": IG_DESKTOP_UA, "Cookie": cookie_hdr,
+                "Referer": "https://www.instagram.com/",
+            })
+            with urllib.request.urlopen(req, timeout=60) as resp, out.open("wb") as fh:
+                shutil.copyfileobj(resp, fh, 256 * 1024)
+            if out.is_file() and out.stat().st_size > 0:
+                saved.append(out.name)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"igimport failed: {exc!r:.160}")
+    return {"ok": bool(saved), "count": len(saved), "files": saved}
+
+
+def _ig_story_fallback(url: str, ck: Path) -> list[str]:
+    """Direct IG web-API grab when yt-dlp's extractor is rejected
+    (impersonation / login walls): media info for a single story, or the
+    user's reel tray, using the logged-in web session cookies."""
+    import urllib.request
+    cookie_hdr = _ig_cookie_header(ck)
+    if not cookie_hdr:
+        return []
+    m = re.search(r"instagram\.com/stories/([^/?#]+)/([^/?#]+)", url)
+    user = m.group(1) if m else None
+    sid = m.group(2) if m else ""
+    if not m:
+        m2 = re.search(r"instagram\.com/stories/([^/?#]+)/?(?:[?#].*)?$", url)
+        if m2:
+            user = m2.group(1)
+    items: list[dict] = []
+
+    def _try(fn):
+        # Each strategy isolated: one endpoint 403/404 must not abort the rest.
+        nonlocal items
+        try:
+            got = fn() or []
+            if got:
+                items = got
+                return True
+        except Exception as exc:  # noqa: BLE001
+            _log(f"ig fallback strategy failed: {exc!r:.200}")
+        return False
+
+    if user == "highlights" and re.fullmatch(r"\d+", sid or ""):
+        _try(lambda: (((_ig_fetch_json(
+            f"https://www.instagram.com/api/v1/feed/reel/{sid}/", cookie_hdr) or {}).get("reel") or {}).get("items") or []))
+    elif re.fullmatch(r"\d+", sid or ""):
+        _try(lambda: _ig_fetch_json(
+            f"https://www.instagram.com/api/v1/feed/media/{sid}/info/",
+            cookie_hdr).get("items") or [])
+    if not items and user and user != "highlights":
+        def _tray():
+            prof = _ig_fetch_json(
+                f"https://www.instagram.com/api/v1/users/web_profile_info/?username={quote(user, safe='')}",
+                cookie_hdr)
+            u = (prof.get("data") or {}).get("user") or {}
+            uid = u.get("pk") or u.get("id")
+            if not uid:
+                return []
+            # NOTE: the reel endpoint nests items under "reel" — reading
+            # top-level "items" here silently yielded an empty tray.
+            tray = _ig_fetch_json(
+                f"https://www.instagram.com/api/v1/feed/reel/{uid}/", cookie_hdr)
+            return (tray.get("reel") or {}).get("items") or tray.get("items") or []
+        _try(_tray)
+    if not items:
+        def _og():
+            og = _ig_og_scrape(url, cookie_hdr)
+            return [og] if og else []
+        _try(_og)
+    saved: list[str] = []
+    for it in items[:100]:
+        try:
+            src_url, ext = _ig_pick_url(it)
+            if not src_url:
+                continue
+            pk = str(it.get("pk") or it.get("id") or int(time.time()))
+            out = DOWNLOAD_DIR / f"hikoya_{pk[:16]}{ext}"
+            if out.exists() and out.stat().st_size > 0:
+                if out.name not in saved:
+                    saved.append(out.name)
+                continue
+            tmp = out.with_name(out.name + ".part")
+            req = urllib.request.Request(
+                src_url, headers={"User-Agent": IG_DESKTOP_UA, "Cookie": cookie_hdr})
+            with urllib.request.urlopen(req, timeout=60) as resp, tmp.open("wb") as fh:
+                shutil.copyfileobj(resp, fh, 256 * 1024)
+            if tmp.is_file() and tmp.stat().st_size > 0:
+                tmp.replace(out)
+                saved.append(out.name)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"ig fallback item failed: {exc!r:.160}")
+    return saved
 
 
 def download_photos(url: str, kind: str = "photos") -> dict:
@@ -860,7 +1089,7 @@ def download_photos(url: str, kind: str = "photos") -> dict:
         # original URL first; if it was a single-story link that 404s, retry the
         # user's whole story tray (a playlist yt-dlp resolves reliably with a session)
         targets = [url]
-        if user and url.find(f"/stories/{user}/") >= 0:
+        if user and user != "highlights" and url.find(f"/stories/{user}/") >= 0:
             tray = f"https://www.instagram.com/stories/{user}/"
             if tray not in targets:
                 targets.append(tray)
@@ -880,6 +1109,15 @@ def download_photos(url: str, kind: str = "photos") -> dict:
                             saved.append(p.name)
             if saved:
                 break
+        if not saved:
+            # yt-dlp's IG extractor was rejected — retry through the direct
+            # web-API path with the same logged-in session.
+            try:
+                saved = _ig_story_fallback(url, ck)
+                if saved:
+                    _log(f"stories: fallback saved {len(saved)}")
+            except Exception as exc:  # noqa: BLE001
+                _log(f"ig fallback failed: {exc!r:.200}")
         if saved:
             return {"ok": True, "count": len(saved), "files": saved}
         if last_err is None and user:
@@ -1582,6 +1820,48 @@ def convert_media(file: str, op: str, p: dict) -> dict:
             fc = "".join(f"[{i}:v:0][{i}:a:0]" for i in range(n)) + f"concat=n={n}:v=1:a=1[v][a]"
             args = ["-y", *inp, "-filter_complex", fc, "-map", "[v]", "-map", "[a]",
                     "-c:v", "libx264", "-preset", "veryfast", "-c:a", "aac", str(out)]
+        elif op == "mixbgm":
+            bgm = resolve_media(str(p.get("bgm") or ""))
+            if bgm is None:
+                return {"error": "Musiqa fayli topilmadi"}
+            try:
+                vol = min(1.0, max(0.05, float(p.get("vol", 0.18) or 0.18)))
+            except (TypeError, ValueError):
+                vol = 0.18
+            out = DOWNLOAD_DIR / f"{src.stem[:60]}_bgm{stamp}.mp4"
+            args = ["-y", "-i", str(src), "-stream_loop", "-1", "-i", str(bgm),
+                    "-filter_complex",
+                    f"[0:a]volume=1.0[a0];[1:a]volume={vol}[a1];"
+                    "[a0][a1]amix=inputs=2:duration=first:dropout_transition=2[a]",
+                    "-map", "0:v", "-map", "[a]", "-c:v", "copy", "-c:a", "aac",
+                    "-shortest", str(out)]
+        elif op == "burnsub":
+            lang = str(p.get("lang", "en") or "en").lower()
+            side = None
+            for cand in sorted(DOWNLOAD_DIR.glob(src.stem + "." + lang + ".*")):
+                if cand.suffix.lower() in (".srt", ".vtt", ".ass"):
+                    side = cand
+                    break
+            if side is None:
+                for cand in sorted(DOWNLOAD_DIR.glob(src.stem + ".*")):
+                    if cand.suffix.lower() in (".srt", ".vtt", ".ass"):
+                        side = cand
+                        break
+            if side is None:
+                return {"error": "Avval videoga subtitr yuklang (Qo'shimcha → Subtitr)"}
+            try:
+                fsize = min(72, max(12, int(p.get("size", 24) or 24)))
+            except (TypeError, ValueError):
+                fsize = 24
+            color = {"white": "&HFFFFFF", "yellow": "&H00FFFF",
+                     "cyan": "&H00FFFF00"}.get(str(p.get("color", "white")).lower(), "&HFFFFFF")
+            align = "10" if str(p.get("pos", "bottom")).lower().startswith("top") else "2"
+            esc = str(side).replace("\\", "/").replace(":", "\\:").replace("'", "\\'")
+            vf = (f"subtitles='{esc}':force_style='FontSize={fsize},"
+                  f"PrimaryColour={color},Alignment={align}'")
+            out = DOWNLOAD_DIR / f"{src.stem[:60]}_sub{stamp}.mp4"
+            args = ["-y", "-i", str(src), "-vf", vf, "-c:v", "libx264",
+                    "-preset", "veryfast", "-c:a", "copy", str(out)]
         else:
             return {"error": "Noma'lum amaliyot"}
     except (TypeError, ValueError):
@@ -1677,6 +1957,12 @@ def list_files(ext_set: set[str], kind: str = "video") -> list[dict]:
             continue
         is_edit = entry.name.startswith("edit_")
         is_story = entry.name.startswith("hikoya_")
+        is_vault = entry.name.startswith("vault_")
+        if kind == "vault":
+            if not is_vault:
+                continue
+        elif is_vault:
+            continue  # hidden vault files only show in the Yashirin tab
         ext = entry.suffix[1:].lower()
         if kind == "edited":
             if not is_edit or ext not in (MEDIA_EXTENSIONS | AUDIO_EXTENSIONS | IMAGE_EXTENSIONS):
@@ -1961,6 +2247,80 @@ def probe_payload_alt(url: str, client: str) -> dict:
             "resolution": info.get("resolution") or "",
             "heights": heights, "thumbnail": info.get("thumbnail") or "",
             "isPlaylist": False, "nEntries": None, "resolvedUrl": url}
+
+
+def _all_library_rels() -> list[str]:
+    out: list[str] = []
+    if not DOWNLOAD_DIR.is_dir():
+        return out
+    entries: list[Path] = []
+    for e in DOWNLOAD_DIR.iterdir():
+        if e.is_file():
+            entries.append(e)
+        elif e.is_dir() and not e.name.startswith("."):
+            entries.extend([x for x in e.iterdir() if x.is_file()])
+    for e in entries:
+        if e.name.startswith(".") or e.name.startswith("vault_"):
+            continue
+        if e.suffix[1:].lower() not in (MEDIA_EXTENSIONS | AUDIO_EXTENSIONS | IMAGE_EXTENSIONS):
+            continue
+        if INTERMEDIATE_RE.search(e.stem):
+            continue
+        out.append(e.relative_to(DOWNLOAD_DIR).as_posix())
+    return sorted(out)
+
+
+def organize_by_month() -> dict:
+    """Move top-level media files into YYYY-MM subfolders by mtime."""
+    moved = 0
+    if not DOWNLOAD_DIR.is_dir():
+        return {"ok": True, "moved": 0}
+    for entry in list(DOWNLOAD_DIR.iterdir()):
+        if not entry.is_file() or entry.name.startswith(".") or entry.name.startswith("vault_"):
+            continue
+        if INTERMEDIATE_RE.search(entry.stem):
+            continue
+        if entry.suffix[1:].lower() not in (MEDIA_EXTENSIONS | AUDIO_EXTENSIONS | IMAGE_EXTENSIONS):
+            continue
+        try:
+            mt = entry.stat().st_mtime
+        except OSError:
+            continue
+        folder = DOWNLOAD_DIR / time.strftime("%Y-%m", time.localtime(mt))
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            dest = folder / entry.name
+            n = 0
+            while dest.exists():
+                n += 1
+                dest = folder / f"{entry.stem}_{n}{entry.suffix}"
+            entry.replace(dest)
+            moved += 1
+        except OSError:
+            pass
+    return {"ok": True, "moved": moved}
+
+
+def vault_move(name: str, to_vault: bool) -> dict:
+    """Hide (vault_ prefix) or unhide a library file. Same-folder rename."""
+    src = resolve_media(name)
+    if src is None:
+        return {"error": "Fayl topilmadi"}
+    if to_vault:
+        if src.name.startswith("vault_"):
+            return {"error": "Allaqachon yashirin"}
+        dest = src.with_name("vault_" + src.name)
+    else:
+        if not src.name.startswith("vault_"):
+            return {"error": "Yashirin fayl emas"}
+        dest = src.with_name(src.name[len("vault_"):])
+    if dest.exists():
+        dest = src.with_name(f"{dest.stem}_{int(time.time())}{dest.suffix}")
+    try:
+        src.replace(dest)
+    except OSError as exc:
+        return {"error": str(exc)[:200]}
+    return {"ok": True, "name": dest.relative_to(DOWNLOAD_DIR).as_posix()}
 
 
 def _apply_loudnorm(job: "Job") -> None:
@@ -2586,6 +2946,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not is_public_http_url(url):
                     return self._json({"error": "Yaroqli public http/https havola kerak"}, 400)
                 return self._json(download_photos(url, kind))
+            if path == "/api/igimport":
+                urls = body.get("urls")
+                if not isinstance(urls, list) or not urls:
+                    return self._json({"error": "urls kerak"}, 400)
+                return self._json(_ig_import_urls(urls))
             if path == "/api/search":
                 q = str(body.get("q", "")).strip()
                 if not q:
@@ -2676,6 +3041,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json(_approx_size(url, preset))
                 except Exception:  # noqa: BLE001 — size is best-effort
                     return self._json({"bytes": None})
+            if path == "/api/organize":
+                return self._json(organize_by_month())
+            if path == "/api/vault":
+                return self._json(vault_move(str(body.get("file", "")), bool(body.get("to"))))
             if path == "/api/auth/profile":
                 prof = str(body.get("profile", "1")).strip()
                 IG_PROFILE["file"] = "cookies2.txt" if prof == "2" else "cookies.txt"
@@ -2890,8 +3259,55 @@ class Handler(BaseHTTPRequestHandler):
             exts = {"audio": AUDIO_EXTENSIONS, "photos": IMAGE_EXTENSIONS,
                     "stories": IMAGE_EXTENSIONS | MEDIA_EXTENSIONS,
                     "edited": MEDIA_EXTENSIONS | AUDIO_EXTENSIONS | IMAGE_EXTENSIONS,
+                    "vault": MEDIA_EXTENSIONS | AUDIO_EXTENSIONS | IMAGE_EXTENSIONS,
                     "gif": {"gif"}}.get(kind, MEDIA_EXTENSIONS)
             return self._json({"files": list_files(exts, kind), "dir": str(DOWNLOAD_DIR)})
+        if path == "/api/previewframe":
+            qs = parse_qs(urlsplit(self.path).query)
+            target = resolve_media(qs.get("file", [""])[0])
+            if target is None:
+                self.send_response(404)
+                self.end_headers()
+                return
+            try:
+                tsec = max(0.0, float(qs.get("t", ["0"])[0] or 0))
+            except ValueError:
+                tsec = 0.0
+            try:
+                cp = subprocess.run(
+                    [ffmpeg_bin(), "-hide_banner", "-loglevel", "error",
+                     "-threads", FF_THREADS, "-ss", f"{tsec:.2f}", "-i", str(target),
+                     "-frames:v", "1", "-vf", "scale=320:-1",
+                     "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+                    capture_output=True, timeout=25)
+                body = cp.stdout or b""
+            except Exception:  # noqa: BLE001
+                body = b""
+            if not body:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "private, max-age=60")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/export.m3u":
+            host = self.headers.get("Host") or "127.0.0.1:8787"
+            lines = ["#EXTM3U"]
+            for rel in _all_library_rels():
+                lines.append(f"#EXTINF:-1,{Path(rel.split('/')[-1]).stem}")
+                lines.append(f"http://{host}/media/{quote(rel)}")
+            body = ("\n".join(lines) + "\n").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "audio/x-mpegurl; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="reel-library.m3u"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path == "/api/storage":
             return self._json(storage_info())
         if path == "/api/domains":

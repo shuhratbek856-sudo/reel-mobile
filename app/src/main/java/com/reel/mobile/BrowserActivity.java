@@ -344,17 +344,19 @@ public class BrowserActivity extends Activity {
     private void downloadPage(final String url) {
         final String host = Uri.parse(url).getHost();
         final String cookie = (host == null) ? null : CookieManager.getInstance().getCookie(url);
-        // Export cookies FIRST so the engine sees them for this very request.
+        // Export cookies FIRST so the engine sees them for this very request;
+        // JOIN the writer before firing instead of racing it with a fixed delay.
+        final Thread writer = new Thread(new Runnable() {
+            @Override public void run() {
+                try { exportCookies(host, cookie); } catch (Exception ignored) { }
+            }
+        }, "reel-cookies");
         if (host != null && cookie != null && !cookie.isEmpty()) {
-            new Thread(new Runnable() {
-                @Override public void run() {
-                    try { exportCookies(host, cookie); } catch (Exception ignored) { }
-                }
-            }, "reel-cookies").start();
+            writer.start();
         }
-        // give the writer a moment, then fire the download
         main.postDelayed(new Runnable() {
             @Override public void run() {
+                try { writer.join(4000); } catch (InterruptedException ignored) { }
                 fire("/api/download", "{\"url\":\"" + esc(url) + "\",\"preset\":\"best\",\"opts\":{}}");
             }
         }, 250);
@@ -389,7 +391,10 @@ public class BrowserActivity extends Activity {
             } finally { br.close(); }
         }
         CookieManager.getInstance().flush();
-        Writer w = new OutputStreamWriter(new FileOutputStream(out), "UTF-8");
+        /* Atomic rewrite: a reader (the engine) must never see a truncated
+           half-written cookie file — write temp, then rename over. */
+        File tmpOut = new File(out.getParentFile(), out.getName() + ".tmp");
+        Writer w = new OutputStreamWriter(new FileOutputStream(tmpOut), "UTF-8");
         try {
             w.write("# Netscape HTTP Cookie File\n# Reel Mobile - browser session\n");
             for (String k : keep) w.write(k + "\n");
@@ -403,6 +408,10 @@ public class BrowserActivity extends Activity {
                         + kv.substring(0, eq) + "\t" + kv.substring(eq + 1) + "\n");
             }
         } finally { w.close(); }
+        if (!tmpOut.renameTo(out)) {
+            out.delete();
+            tmpOut.renameTo(out);
+        }
     }
 
     /** Direct file link -> system DownloadManager, carrying Referer + Cookie + UA. */

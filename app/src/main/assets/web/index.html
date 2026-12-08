@@ -118,6 +118,10 @@
             <div class="q-grid" id="a-grid"></div>
             <p class="v-size" id="v-size" hidden></p>
             <button class="btn btn--ghost btn--mini" id="pl-open" type="button" hidden><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span id="pl-open-label">Ro'yxatdan tanlash</span><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 6l6 6-6 6"/></svg></button>
+            <div class="clip-row" id="clip-row" hidden>
+              <input id="clip-start" type="text" inputmode="numeric" placeholder="Boshlanish 0:00" aria-label="Kesish boshi">
+              <input id="clip-end" type="text" inputmode="numeric" placeholder="Oxiri 3:30" aria-label="Kesish oxiri">
+            </div>
             <button class="vopt-toggle" id="vopt-toggle" type="button" aria-haspopup="dialog">
               <span>Qo'shimcha</span><span class="vopt-badge" id="vopt-badge" hidden>0</span><i class="vopt-chev" aria-hidden="true"></i>
             </button>
@@ -188,6 +192,7 @@
             <button id="seg-photos" aria-pressed="false">Rasm</button>
             <button id="seg-stories" aria-pressed="false">Hikoya</button>
             <button id="seg-gif" aria-pressed="false">GIF</button>
+            <button id="seg-vault" aria-pressed="false" hidden>Yashirin</button>
           </span>
           <div class="lib-tools">
             <div class="lib-search">
@@ -197,6 +202,8 @@
             <button class="lib-tool-btn" id="lib-sort" type="button" aria-label="Saralash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M6 12h12M10 18h4"/></svg><span id="lib-sort-label">Sana</span></button>
             <button class="lib-tool-btn" id="lib-select" type="button" aria-pressed="false" aria-label="Ko'p tanlash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></button>
             <button class="lib-tool-btn" id="lib-grid" type="button" aria-pressed="false" aria-label="Panjarali ko'rinish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg></button>
+            <button class="lib-tool-btn" id="lib-import" type="button" aria-label="Galereyadan import" title="Galereyadan import"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg></button>
+            <button class="lib-tool-btn" id="lib-mypl" type="button" aria-label="Mening playlistlarim" title="Mening playlistlarim"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></button>
             <button class="lib-tool-btn" id="lib-dedupe" type="button" aria-label="Takrorlarni tozalash" title="Takrorlarni tozalash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.8 7V5.4A1.9 1.9 0 0 1 11.7 3.5h.6a1.9 1.9 0 0 1 1.9 1.9V7"/><path d="M6.7 7l.7 11.2A2.1 2.1 0 0 0 9.5 20.2h5a2.1 2.1 0 0 0 2.1-2L17.3 7"/><path d="M10 11v5M14 11v5"/></svg></button>
           </div>
           <div class="file-list" id="file-list"></div>
@@ -204,6 +211,9 @@
             <span id="sel-count">0 tanlangan</span>
             <button class="btn btn--secondary btn--mini" id="sel-all" type="button">Hammasini belgilash</button>
             <button class="btn btn--danger-ghost btn--mini" id="sel-del" type="button">O‘chirish</button>
+            <button class="btn btn--secondary btn--mini" id="sel-playlist" type="button">Playlistga</button>
+            <button class="btn btn--secondary btn--mini" id="sel-vault" type="button">Yashirish</button>
+            <button class="btn btn--secondary btn--mini" id="sel-unvault" type="button" hidden>Chiqarish</button>
             <button class="btn btn--secondary btn--mini" id="sel-cancel" type="button">Bekor</button>
           </div>
           <div class="empty" id="lib-empty" hidden>
@@ -333,6 +343,11 @@
                 <button class="btn btn--secondary btn--mini" id="trash-clear" type="button">Korzinani bo‘shatish</button>
                 <button class="btn btn--ghost btn--mini" id="dedup-hash" type="button">Xesh bilan dubllar</button>
               </div>
+              <div class="field-sep"></div>
+              <div class="repo-row repo-row--stack">
+                <button class="btn btn--secondary btn--mini" id="org-date" type="button">Sana bo‘yicha tartiblash</button>
+                <button class="btn btn--ghost btn--mini" id="watch-auto" type="button">Ko‘rilganlar avto-tozalash: o‘chiq</button>
+              </div>
             </div>
             <div class="field">
               <div class="field-row field-toggle">
@@ -353,6 +368,16 @@
               </div>
               <small>Akcent rang har videoning muqovasidan olinadi (qo‘l rangi tanlansa, bu o‘chadi).</small>
               <div class="field-sep"></div>
+              <div class="field-row field-toggle">
+                <span class="t">Tungi yuklash</span>
+                <button class="switch" id="sw-night" role="switch" aria-checked="false" type="button" aria-label="Tungi yuklash"><i></i></button>
+              </div>
+              <small>Yoniq bo‘lsa, yuklashlar faqat shu vaqt oralig‘ida boshlanadi (navbatda turadi).</small>
+              <div class="night-row">
+                <label class="night-cell"><span>Dan</span><input id="night-start" class="repo-input" type="time" value="02:00" aria-label="Tungi boshlanish"></label>
+                <label class="night-cell"><span>Gacha</span><input id="night-end" class="repo-input" type="time" value="06:00" aria-label="Tungi tugash"></label>
+              </div>
+              <div class="field-sep"></div>
               <div class="field-row"><span class="t">Fragmentlar (parallel)</span></div>
               <div class="brate-chips" id="frag-chips">
                 <button class="brate" data-frag="4" type="button">4</button>
@@ -371,6 +396,15 @@
               <small>Maydonlar: %(title)s · %(id)s · %(ext)s · %(uploader)s · %(extractor)s · %(upload_date)s. Bo‘sh = standart.</small>
             </div>
             <div class="field">
+              <div class="field-row"><span class="t">PIN qulf</span></div>
+              <small>Yoqilsa ilova ochilganda PIN so‘raydi. Yashirin papka ham shu PIN bilan ochiladi.</small>
+              <div class="repo-row">
+                <input id="pin-new" class="repo-input" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="Yangi PIN (4-6 raqam)" aria-label="Yangi PIN">
+                <button class="btn btn--secondary btn--mini" id="pin-set" type="button">Saqlash</button>
+                <button class="btn btn--ghost btn--mini" id="pin-clear" type="button" hidden>O'chirish</button>
+              </div>
+            </div>
+            <div class="field">
               <div class="field-row"><span class="t">Instagram profili</span></div>
               <span class="seg seg-full" role="group" aria-label="Instagram profili">
                 <button id="igp-1" type="button" aria-pressed="true">Profil 1</button>
@@ -385,6 +419,13 @@
                 <button class="btn btn--secondary btn--mini" id="backup-export" type="button">Eksport</button>
                 <button class="btn btn--ghost btn--mini" id="backup-import" type="button">Import</button>
                 <input id="backup-file" type="file" accept="application/json" hidden>
+              </div>
+              <div class="field-sep"></div>
+              <div class="field-row"><span class="t">Media eksport</span></div>
+              <small>Butun kutubxonani M3U pleylist yoki yuklab olingan havolalar ro‘yxati sifatida chiqaradi.</small>
+              <div class="repo-row">
+                <button class="btn btn--ghost btn--mini" id="export-m3u" type="button">M3U eksport</button>
+                <button class="btn btn--ghost btn--mini" id="export-links" type="button">Havolalar ro‘yxati</button>
               </div>
             </div>
             <div class="field" id="engine-field">
@@ -562,6 +603,74 @@
         </div>
       </div>
 
+      <!-- background-music picker -->
+      <div class="picker-sheet" id="bgm-sheet" hidden role="dialog" aria-modal="true" aria-label="Musiqa tanlash">
+        <div class="picker-grabber" aria-hidden="true"></div>
+        <p class="picker-title">Musiqa tanlang</p>
+        <div class="picker-list pl-list" id="bgm-list"></div>
+        <div class="pl-actions">
+          <button class="btn btn--secondary" id="bgm-cancel" type="button">Bekor</button>
+        </div>
+      </div>
+
+      <!-- subtitle burn style -->
+      <div class="picker-sheet" id="substyle-sheet" hidden role="dialog" aria-modal="true" aria-label="Subtitr uslubi">
+        <div class="picker-grabber" aria-hidden="true"></div>
+        <p class="picker-title">Subtitr uslubi</p>
+        <div class="ep-field"><span>Til</span>
+          <select id="sub-lang" class="edit-text">
+            <option value="en">Inglizcha</option>
+            <option value="ru">Ruscha</option>
+            <option value="uz">O'zbekcha</option>
+            <option value="all">Hammasi</option>
+          </select>
+        </div>
+        <div class="ep-field"><span>Hajm</span>
+          <select id="sub-size" class="edit-text">
+            <option value="18">18</option>
+            <option value="24" selected>24</option>
+            <option value="30">30</option>
+            <option value="36">36</option>
+          </select>
+        </div>
+        <div class="ep-field"><span>Rang</span>
+          <select id="sub-color" class="edit-text">
+            <option value="white">Oq</option>
+            <option value="yellow">Sariq</option>
+            <option value="cyan">Havorang</option>
+          </select>
+        </div>
+        <div class="ep-field"><span>Joy</span>
+          <select id="sub-pos" class="edit-text">
+            <option value="bottom">Pastda</option>
+            <option value="top">Tepada</option>
+          </select>
+        </div>
+        <div class="pl-actions">
+          <button class="btn btn--secondary" id="sub-cancel" type="button">Bekor</button>
+          <button class="btn btn--primary" id="sub-burn" type="button">Yoqish</button>
+        </div>
+      </div>
+
+      <!-- my playlists -->
+      <div class="picker-sheet" id="mypl-sheet" hidden role="dialog" aria-modal="true" aria-label="Mening playlistlarim">
+        <div class="picker-grabber" aria-hidden="true"></div>
+        <p class="picker-title">Mening playlistlarim</p>
+        <div class="picker-list hist-list" id="mypl-list"></div>
+        <div class="pl-actions">
+          <button class="btn btn--secondary" id="mypl-close" type="button">Yopish</button>
+          <button class="btn btn--primary" id="mypl-new" type="button">Yangi playlist</button>
+        </div>
+      </div>
+
+      <!-- PIN lock -->
+      <div id="lock-screen" hidden>
+        <h2 class="lock-title">Reel qulflangan</h2>
+        <p class="lock-sub">Davom etish uchun PIN kiriting</p>
+        <input id="lock-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" aria-label="PIN">
+        <button class="btn btn--primary" id="lock-go" type="button">Ochish</button>
+      </div>
+
       <div class="player" id="player" hidden tabindex="-1" role="dialog" aria-label="Pleyer" aria-modal="true">
         <div class="player-head">
           <button class="icon-btn" id="player-close" aria-label="Yopish">
@@ -582,13 +691,15 @@
             <p>Bu format telefonda ivda ko‘rsatilmaydi — faylni yuklab oling.</p>
             <button class="btn btn--primary" type="button">Telefonga yuklab olish</button>
           </div>
+          <div class="chapters" id="chapters" hidden></div>
           <div class="ctrl" id="ctrl">
             <button class="ctrl-btn" id="c-play" aria-label="Pauza">
               <svg class="ic-play" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg>
               <svg class="ic-pause" width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.2v14H7Zm6.8 0H17v14h-3.2Z"/></svg>
             </button>
             <div class="ctrl-seek" id="c-seek" role="slider" tabindex="0" aria-label="Vaqt" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-              <div class="ctrl-rail"><div class="ctrl-buf" id="c-buf"></div><div class="ctrl-fill" id="c-fill"><i></i></div></div>
+              <img id="seek-tip" alt="" hidden>
+            <div class="ctrl-rail"><div class="ctrl-buf" id="c-buf"></div><div class="ctrl-fill" id="c-fill"><i></i></div></div>
             </div>
             <span class="ctrl-time" id="c-time">0:00 / 0:00</span>
             <button class="ctrl-btn" id="c-vol" aria-label="Ovozni o'chirish">
@@ -648,6 +759,14 @@
             <button class="pmenu-item" id="pm-sleep" role="menuitem" type="button">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8Z"/></svg>
               <span id="pm-sleep-label">Uyqu taymeri: o‘chiq</span>
+            </button>
+            <button class="pmenu-item" id="pm-bgm" role="menuitem" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>
+              <span>Musiqa aralashtirish</span>
+            </button>
+            <button class="pmenu-item" id="pm-burnsub" role="menuitem" type="button">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 15h4M13 15h4M7 11h7"/></svg>
+              <span>Subtitr yoqish (stil bilan)</span>
             </button>
             <span class="pmenu-label" style="padding:0 14px 4px">Asboblar</span>
             <button class="pmenu-item" id="pm-mp3" role="menuitem" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg><span>MP3 (audio) ga o'tkazish</span></button>

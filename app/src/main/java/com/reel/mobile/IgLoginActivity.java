@@ -43,6 +43,11 @@ public class IgLoginActivity extends Activity {
 
         CookieManager cm = CookieManager.getInstance();
         cm.setAcceptCookie(true);
+        /* Fresh capture: drop any pre-existing jar session first, otherwise
+           a DEAD sessionid from a previous account/profile is re-captured
+           instantly and reported as a successful login. */
+        cm.removeAllCookies(null);
+        cm.flush();
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.parseColor("#0b0b0f"));
@@ -142,7 +147,7 @@ public class IgLoginActivity extends Activity {
             if (c == null) continue;
             joined = (joined == null) ? c : joined + "; " + c;
         }
-        if (joined == null || !hasRealSessionid(joined)) return;
+        if (joined == null || !hasRealSessionid(joined) || !hasCookieNamed(joined, "ds_user_id")) return;
         saved = true;
         try {
             String cf = getSharedPreferences("reel", MODE_PRIVATE)
@@ -171,6 +176,18 @@ public class IgLoginActivity extends Activity {
      *  old contains("sessionid=") check accepted it, wrote a cookies.txt without a
      *  usable session, and lied that we were logged in — then Hikoya failed with
      *  "sessiyasi topilmadi". */
+    private static boolean hasCookieNamed(String cookieHeader, String name) {
+        for (String part : cookieHeader.split(";")) {
+            String kv = part.trim();
+            int eq = kv.indexOf('=');
+            if (eq > 0 && kv.substring(0, eq).trim().equals(name)
+                    && !kv.substring(eq + 1).trim().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean hasRealSessionid(String cookieHeader) {
         for (String part : cookieHeader.split(";")) {
             String kv = part.trim();

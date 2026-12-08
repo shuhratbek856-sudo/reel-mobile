@@ -515,6 +515,7 @@ $("link-form").addEventListener("submit", async (e) => {
     $("cancel").disabled = true;             // photos endpoint is not cancellable
     goTab("jobs");
     updateTabActivity();
+    await waitEngineReady();
     const r = await api.post("/api/photos", { url, kind });
     state.jobActive = false;
     if (r.ok) {
@@ -525,12 +526,26 @@ $("link-form").addEventListener("submit", async (e) => {
       state.viewDoneUnseen = false;
       goLibraryKind(kind);
     } else {
-      toast("✕ " + (engineWarming() ? warmingMsg() : (r.error || label + " topilmadi")));
+      if (kind === "stories" && window.ReelBridge && ReelBridge.grabStory) {
+        /* HTTP-200 domain failures (session gate / IG rejection) never reach
+           the catch branch — rescue them here too via the WebView grab. */
+        toast("● Hikoya sahifasi ochilmoqda…");
+        try { ReelBridge.grabStory(url); } catch { toast("✕ " + (r.error || "topilmadi")); }
+      } else {
+        toast("✕ " + (engineWarming() ? warmingMsg() : (r.error || label + " topilmadi")));
+      }
       show("home");
     }
   } catch (ex) {
     state.jobActive = false;
-    toast("✕ " + (engineWarming() ? warmingMsg() : ex.message));
+    if (kind === "stories" && window.ReelBridge && ReelBridge.grabStory) {
+      /* yt-dlp + IG APIs both rejected the session: fall back to grabbing
+         the story through the logged-in WebView itself. */
+      toast("● Hikoya sahifasi ochilmoqda…");
+      try { ReelBridge.grabStory(url); } catch { toast("✕ " + ex.message); }
+    } else {
+      toast("✕ " + (engineWarming() ? warmingMsg() : ex.message));
+    }
     show("home");
   } finally {
     btn.disabled = false;
@@ -913,16 +928,37 @@ $("search-close").addEventListener("click", closeSearch);
 function goLibraryKind(kind) {
   state.libKind = kind;
   goTab("library");
-  ["video", "audio", "photos", "stories", "gif"].forEach((k) => {
+  ["video", "audio", "photos", "stories", "gif", "vault"].forEach((k) => {
     const b = $("seg-" + k); if (b) b.setAttribute("aria-pressed", k === kind ? "true" : "false");
   });
+  const uv = $("sel-unvault"); if (uv) uv.hidden = kind !== "vault";
+  const sv = $("sel-vault"); if (sv) sv.hidden = kind === "vault";
   moveSegInd();
+}
+
+async function waitEngineReady(ms = 15000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (initCache) return true;
+    await ensureInit();
+    if (initCache) return true;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  return !!initCache;
 }
 
 async function refreshIgStatus() {
   const row = $("ig-row"); if (!row) return;
   let a = { loggedIn: false, session: false };
-  try { a = await api.get("/api/auth"); } catch { /* offline */ }
+  try { a = await api.get("/api/auth"); }
+  catch {
+    /* Engine still booting: don't paint "kirmagan" for a valid on-disk
+       session just because the server isn't answering yet. */
+    if (engineWarming()) {
+      const st = $("ig-status"); if (st) st.textContent = "Instagram: tekshirilmoqda…";
+      return;
+    }
+  }
   /* The old check treated "cookies.txt exists" as logged-in, so the badge said
      "ulangan" even with no sessionid — then Hikoya failed with "sessiyasi
      topilmadi". Be honest: only a real sessionid counts as connected. */
@@ -943,6 +979,7 @@ async function refreshIgStatus() {
 // fast-path from the native login activity result (MainActivity.onActivityResult)
 window.reelIgAuth = function () { refreshIgStatus(); };
 $("ig-login").addEventListener("click", () => {
+  wakeEngine();
   if (window.ReelBridge && ReelBridge.openIgLogin) {
     ReelBridge.openIgLogin();
     toast("Instagram oyna ochilmoqda…");
@@ -1023,6 +1060,7 @@ function renderVideo() {
   const p = state.probe;
   $("v-title").textContent = p.title || "(nomsiz)";
   const bits = [p.extractor, p.uploader, p.resolution].filter(Boolean);
+  if (p.isLive) bits.push("EFIR");
   $("v-sub").textContent = bits.join(" · ");
   const dur = Number(p.duration) || 0;
   const durEl = $("duration");
@@ -1039,6 +1077,8 @@ function renderVideo() {
   if (plBtn) { plBtn.hidden = !p.isPlaylist; const lbl = $("pl-open-label"); if (lbl) lbl.textContent = "Ro'yxatdan tanlash" + (p.nEntries ? ` (${p.nEntries})` : ""); }
   const comboBtn = $("combo-start");
   if (comboBtn) comboBtn.hidden = !(p.heights && p.heights.length);
+  const clipRow = $("clip-row");
+  if (clipRow) clipRow.hidden = !(Number(p.duration) > 0);
   state.formatId = "";
   if ($("fmt-list")) { $("fmt-list").hidden = true; $("fmt-list").textContent = ""; }
 
@@ -1135,6 +1175,14 @@ if ($("alt-client")) $("alt-client").addEventListener("click", () => {
 });
 
 /* ---------- v3.0 download options ---------- */
+function parseClipTime(s) {
+  s = String(s || "").trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) return Number(s);
+  const m = s.match(/^(?:(\d+):)?(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  return (m[1] ? Number(m[1]) * 3600 : 0) + Number(m[2]) * 60 + Number(m[3]);
+}
 function buildOpts() {
   const o = {};
   if ($("opt-subs") && $("opt-subs").checked) { o.sub_langs = ["en", "all"]; o.subs_auto = true; }
@@ -1146,6 +1194,9 @@ function buildOpts() {
   if (state.altClient) o.altClient = state.altClient;
   const ft = store.get("rm.fnTemplate"); if (ft) o.fnTemplate = ft;
   const frag = store.get("rm.fragments"); if (frag && ["4", "8", "16"].includes(frag)) o.fragments = frag;
+  const cs = parseClipTime($("clip-start") && $("clip-start").value);
+  const ce = parseClipTime($("clip-end") && $("clip-end").value);
+  if (cs != null && ce != null && ce > cs) { o.clipStart = cs; o.clipEnd = ce; }
   if (state.formatId) o.format = state.formatId;
   const br = document.querySelector("#brate-chips .brate.is-on");
   if (br && ["mp3", "m4a"].includes(state.preset)) o.audio_bitrate = br.dataset.br;
@@ -1209,6 +1260,7 @@ $("start").addEventListener("click", async () => {
   $("start").blur(); // no lingering focus ring on the action button
   $("start").disabled = true; // one job per tap
   wakeEngine();
+  state._pendChapters = chaptersFromProbe(state.probe);
   if (mustQueue()) {
     queueDownload(state.probe.url, state.preset, buildOpts(), state.probe.title);
     $("start").disabled = false;
@@ -1342,6 +1394,7 @@ function startPolling() {
         src: "/media/" + encodeURIComponent(file),
         name: s.title || file,
         isAudio: /\.(mp3|m4a|aac|flac|ogg|opus|wav|wma)$/i.test(file),
+        chapters: state._pendChapters || [],
       };
       $("done-title").textContent = state.lastMedia.name;
       $("done-save").href = state.lastMedia.src + "?dl=1";
@@ -1733,8 +1786,16 @@ async function capAdd() {
 function isCellular() {
   try { const c = navigator.connection; return !!(c && c.type === "cellular"); } catch { return false; }
 }
+function inNightWindow() {
+  if (store.get("rm.nighton") !== "1") return true;
+  const toMin = (s) => { const m = String(s || "").match(/^(\d{1,2}):(\d{2})$/); return m ? Number(m[1]) * 60 + Number(m[2]) : -1; };
+  const a = toMin(store.get("rm.nightstart")), b = toMin(store.get("rm.nightend"));
+  if (a < 0 || b < 0) return true;
+  const now = new Date(); const cur = now.getHours() * 60 + now.getMinutes();
+  return a <= b ? (cur >= a && cur < b) : (cur >= a || cur < b);
+}
 function mustQueue() {
-  return !navigator.onLine || (store.get("rm.wifionly") === "1" && isCellular());
+  return !navigator.onLine || (store.get("rm.wifionly") === "1" && isCellular()) || !inNightWindow();
 }
 function netQueue() {
   try { const q = JSON.parse(store.get("rm.netqueue") || "[]"); return Array.isArray(q) ? q : []; } catch { return []; }
@@ -1746,7 +1807,7 @@ function queueDownload(url, preset, opts, title, quiet) {
   if (!quiet) toast("● Navbatga qo'yildi — tarmoq qaytgach boshlanadi");
 }
 function flushNetQueue() {
-  if (!navigator.onLine) return;
+  if (!navigator.onLine || !inNightWindow()) return;
   const q = netQueue();
   if (!q.length) return;
   store.set("rm.netqueue", "[]");
@@ -1867,8 +1928,12 @@ async function loadHistory() {
       const div = document.createElement("div");
       div.className = "hist-row";
       const ok = row.status === "ok";
-      const name = row.filepath ? String(row.filepath).split(/[\\/]/).pop() : (row.title || row.url || "?");
-      div.innerHTML = `<div class="hist-meta"><b>${esc(name)}</b><small>${esc(row.status || "")} · ${esc(row.preset || "")}</small></div>`;
+      const fn = row.filepath ? String(row.filepath).split(/[\\/]/).pop() : "";
+      const name = fn || (row.title || row.url || "?");
+      const thumb = fn
+        ? `<img class="hist-thumb" src="/api/thumb?file=${encodeURIComponent(fn)}" alt="" loading="lazy" onerror="this.className='hist-thumb hist-thumb--ph'">`
+        : `<span class="hist-thumb hist-thumb--ph" aria-hidden="true"></span>`;
+      div.innerHTML = `${thumb}<div class="hist-meta"><b>${esc(name)}</b><small>${esc(row.status || "")} · ${esc(row.preset || "")}</small></div>`;
       if (!ok && row.url) {
         const b = document.createElement("button");
         b.type = "button"; b.className = "btn btn--secondary btn--mini hist-retry"; b.textContent = "Qayta";
@@ -1883,7 +1948,6 @@ async function loadHistory() {
       } else if (ok && row.filepath) {
         const b = document.createElement("button");
         b.type = "button"; b.className = "btn btn--secondary btn--mini hist-open"; b.textContent = "Ochish";
-        const fn = String(row.filepath).split(/[\\/]/).pop();
         b.addEventListener("click", () => {
           closeSheetEl($("history-sheet"));
           openPlayer("/media/" + encodeURIComponent(fn), fn, /\.(mp3|m4a|aac|flac|ogg|opus|wav)$/i.test(fn));
@@ -2128,6 +2192,11 @@ function bumpPlay(name) {
   m[name] = (m[name] || 0) + 1;
   state._plays = m;
   try { store.set("rm.plays", JSON.stringify(m)); } catch {}
+  try {
+    const pt = state._ptimes || (state._ptimes = (() => { try { return JSON.parse(store.get("rm.playtimes") || "{}") || {}; } catch { return {}; } })());
+    pt[name] = Date.now();
+    store.set("rm.playtimes", JSON.stringify(pt));
+  } catch {}
 }
 function favSet() {
   if (!state._favs) { try { state._favs = new Set(JSON.parse(store.get("rm.favs") || "[]")); } catch { state._favs = new Set(); } }
@@ -2155,6 +2224,38 @@ function savePos() {
     state._pos = m;
     store.set("rm.pos", JSON.stringify(m));
   } catch {}
+}
+
+function renderChapters(list) {
+  const box = $("chapters"); if (!box) return;
+  box.textContent = "";
+  if (!list || list.length < 2) { box.hidden = true; return; }
+  box.hidden = false;
+  for (const c of list) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "chapter-chip";
+    b.textContent = fmtDur(c.t) + "  " + c.title;
+    b.addEventListener("click", () => { if (P.el) { try { P.el.currentTime = c.t; } catch {} } });
+    box.appendChild(b);
+  }
+}
+function chaptersFromProbe(p) {
+  if (p && Array.isArray(p.chapters) && p.chapters.length) {
+    return p.chapters
+      .map((c) => ({ t: Number(c.start) || 0, title: String(c.title || "") }))
+      .filter((c) => c.title).sort((a, b) => a.t - b.t);
+  }
+  const desc = (p && p.description) || "";
+  const out = [];
+  const re = /(?:^|\n)\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s+(.+)/g;
+  let m;
+  while ((m = re.exec(desc)) !== null) {
+    const t = (m[1] ? Number(m[1]) * 3600 : 0) + Number(m[2]) * 60 + Number(m[3]);
+    const title = m[4].trim();
+    if (title) out.push({ t, title });
+  }
+  out.sort((a, b) => a.t - b.t);
+  return out.filter((c, i) => i === 0 || c.t !== out[i - 1].t);
 }
 
 function paintFiles(list, files) {
@@ -2442,6 +2543,7 @@ $("seg-audio").addEventListener("click", () => pickKind("audio"));
 $("seg-photos").addEventListener("click", () => pickKind("photos"));
 $("seg-stories").addEventListener("click", () => pickKind("stories"));
 $("seg-gif").addEventListener("click", () => pickKind("gif"));
+if ($("seg-vault")) $("seg-vault").addEventListener("click", () => goLibraryKind("vault"));
 
 /* ---------- in-app player ---------- */
 let lastFocus = null;
@@ -2524,6 +2626,19 @@ function pSync() {
   $("c-vol").classList.toggle("is-muted", el.muted || el.volume === 0);
   pTime();
   reportVideoState();
+  /* lockscreen media session push (throttled; always on play-state change) */
+  try {
+    const now = performance.now();
+    if (window.ReelBridge && ReelBridge.mediaState &&
+        (!P._msAt || now - P._msAt > 4000 || P._msPlaying !== playing)) {
+      P._msAt = now; P._msPlaying = playing;
+      ReelBridge.mediaState(JSON.stringify({
+        title: P.name || "Reel", playing,
+        pos: Math.round((el.currentTime || 0) * 1000),
+        dur: Math.round((el.duration || 0) * 1000),
+      }));
+    }
+  } catch {}
 }
 function pToggle() {
   const el = P.el; if (!el) return;
@@ -2744,7 +2859,7 @@ function showFallback() {
   };
 }
 
-function openPlayer(src, name, isAudio) {
+function openPlayer(src, name, isAudio, chapters) {
   lastFocus = document.activeElement;
   closeMenu();
   /* opening the app player ends the PiP session — bring the video home first */
@@ -2767,6 +2882,18 @@ function openPlayer(src, name, isAudio) {
   if (savedPos > 2) el.addEventListener("loadedmetadata", () => { try { el.currentTime = savedPos; } catch {} }, { once: true });
   setSpeed(1);
   paintFavMenu();
+  renderChapters(chapters || state._pendChapters || []);
+  state._pendChapters = null;
+  state._playTok = (state._playTok || 0) + 1;
+  const qtok = state._playTok;
+  el.addEventListener("ended", () => {
+    if (qtok !== state._playTok || P.ab) return;
+    if (state.playQueue && state.playIdx + 1 < state.playQueue.length) {
+      state.playIdx++;
+      const f = state.playQueue[state.playIdx];
+      openPlayer("/media/" + encodeURIComponent(f), f, /\.(mp3|m4a|aac|flac|ogg|opus|wav)$/i.test(f));
+    }
+  });
   $("pm-pip").hidden = isAudio || !pipTier();
   const ext = (src.split(".").pop() || "").split("?")[0].toLowerCase();
   const mime = MIME_BY_EXT[ext];
@@ -2959,6 +3086,18 @@ if ($("pm-sleep")) $("pm-sleep").addEventListener("click", () => {
   closeMenu();
 });
 
+window.__mediaCmd = (cmd) => {
+  const el = P.el; if (!el) return;
+  try {
+    if (cmd === "play") el.play().catch(() => {});
+    else if (cmd === "pause") el.pause();
+    else if (cmd.startsWith("seek:")) {
+      const ms = Number(cmd.slice(5));
+      if (isFinite(ms)) el.currentTime = ms / 1000;
+    }
+  } catch {}
+};
+
 /* ---------- v3.1 media ops: frame, gif, A-B loop ---------- */
 async function makeFrame() {
   if (!P.name || !P.el) return;
@@ -3046,13 +3185,44 @@ document.querySelectorAll("#pm-speeds .spd").forEach((b) =>
   b.addEventListener("click", () => setSpeed(Number(b.dataset.spd))));
 /* seek: pointer scrub + keyboard */
 const seek = $("c-seek");
+let seekTipTimer = 0;
+function showSeekTip(clientX) {
+  const tip = $("seek-tip"); const el = P.el;
+  if (!tip) return;
+  if (!el || P.isAudio || !isFinite(el.duration) || el.duration <= 0) { tip.hidden = true; return; }
+  const r = seek.getBoundingClientRect();
+  if (!r.width) return;
+  const f = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+  tip.hidden = false;
+  tip.style.left = Math.max(80, Math.min(r.width - 80, f * r.width)) + "px";
+  const now = performance.now();
+  if (now - seekTipTimer < 220) return;
+  seekTipTimer = now;
+  const t = Math.floor(f * el.duration);
+  fetch("/api/previewframe?file=" + encodeURIComponent(P.name || "") + "&t=" + t)
+    .then((r) => r.ok ? r.blob() : null)
+    .then((b) => {
+      if (b && !tip.hidden) {
+        const u = URL.createObjectURL(b);
+        const old = tip.src;
+        tip.src = u;
+        if (old && old.startsWith("blob:")) setTimeout(() => URL.revokeObjectURL(old), 1200);
+      }
+    })
+    .catch(() => {});
+}
+function hideSeekTip() { const tip = $("seek-tip"); if (tip) tip.hidden = true; }
 seek.addEventListener("pointerdown", (e) => {
-  P.scrubbing = true; seek.classList.add("drag"); seek.setPointerCapture(e.pointerId); pSeekTo(e.clientX);
+  P.scrubbing = true; seek.classList.add("drag"); seek.setPointerCapture(e.pointerId); pSeekTo(e.clientX); showSeekTip(e.clientX);
 });
-seek.addEventListener("pointermove", (e) => { if (P.scrubbing) pSeekTo(e.clientX); });
+seek.addEventListener("pointermove", (e) => {
+  showSeekTip(e.clientX);
+  if (P.scrubbing) pSeekTo(e.clientX);
+});
 ["pointerup", "pointercancel"].forEach((ev) => seek.addEventListener(ev, () => {
-  P.scrubbing = false; seek.classList.remove("drag");
+  P.scrubbing = false; seek.classList.remove("drag"); hideSeekTip();
 }));
+seek.addEventListener("pointerleave", hideSeekTip);
 seek.addEventListener("keydown", (e) => {
   const el = P.el; if (!el || !isFinite(el.duration)) return;
   if (e.key === "ArrowRight") { el.currentTime = Math.min(el.duration, el.currentTime + 5); pTime(); e.preventDefault(); }
@@ -3101,7 +3271,7 @@ document.addEventListener("click", (e) => {
 });
 $("done-home").addEventListener("click", () => { $("url").value = ""; show("home"); });
 $("done-open").addEventListener("click", () => {
-  if (state.lastMedia) openPlayer(state.lastMedia.src, state.lastMedia.name, state.lastMedia.isAudio);
+  if (state.lastMedia) openPlayer(state.lastMedia.src, state.lastMedia.name, state.lastMedia.isAudio, state.lastMedia.chapters);
 });
 /* LAN: done-save stays a plain <a download> (DownloadManager handoff).
    Local: the file is already on the phone — the anchor (labelled "Faylni
@@ -3832,6 +4002,308 @@ if ($("diag-copy")) $("diag-copy").addEventListener("click", async () => {
   }
 });
 
+/* ---------- v4.46.3 (unreleased): PIN lock, vault, night downloads, import, playlists, bgm/burnsub ---------- */
+async function sha256Hex(txt) {
+  try {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("reel:" + txt));
+    return [...new Uint8Array(buf)].map((x) => x.toString(16).padStart(2, "0")).join("");
+  } catch {
+    let h = 5381;
+    for (let i = 0; i < txt.length; i++) h = ((h << 5) + h + txt.charCodeAt(i)) >>> 0;
+    return "djb2:" + h;
+  }
+}
+var unlockResolve = null;
+async function ensureUnlocked() {
+  if (!store.get("rm.pinHash")) return;
+  const scr = $("lock-screen");
+  if (!scr) return;
+  scr.hidden = false;
+  return new Promise((res) => { unlockResolve = res; });
+}
+function paintVaultSeg() {
+  const b = $("seg-vault"); if (!b) return;
+  b.hidden = !(store.get("rm.pinHash") && state.vaultOpen);
+}
+async function tryUnlock() {
+  const inp = $("lock-pin");
+  const v = inp ? inp.value.trim() : "";
+  if (!v) return;
+  if (await sha256Hex(v) === store.get("rm.pinHash")) {
+    $("lock-screen").hidden = true;
+    state.vaultOpen = true;
+    paintVaultSeg();
+    if (unlockResolve) { const r = unlockResolve; unlockResolve = null; r(); }
+  } else {
+    toast("✕ PIN noto‘g‘ri");
+    if (inp) inp.value = "";
+  }
+}
+if ($("lock-go")) $("lock-go").addEventListener("click", tryUnlock);
+if ($("lock-pin")) $("lock-pin").addEventListener("keydown", (e) => { if (e.key === "Enter") tryUnlock(); });
+function paintPinClear() { const b = $("pin-clear"); if (b) b.hidden = !store.get("rm.pinHash"); }
+if ($("pin-set")) $("pin-set").addEventListener("click", async () => {
+  const v = $("pin-new").value.trim();
+  if (!/^\d{4,6}$/.test(v)) { toast("✕ PIN 4-6 raqam bo‘lishi kerak"); return; }
+  store.set("rm.pinHash", await sha256Hex(v));
+  state.vaultOpen = true;
+  paintVaultSeg();
+  $("pin-new").value = "";
+  paintPinClear();
+  toast("✓ PIN o'rnatildi");
+});
+if ($("pin-clear")) $("pin-clear").addEventListener("click", () => {
+  store.remove("rm.pinHash");
+  state.vaultOpen = false;
+  paintPinClear();
+  paintVaultSeg();
+  toast("● PIN o‘chirildi");
+});
+paintPinClear();
+
+if ($("sel-vault")) $("sel-vault").addEventListener("click", async () => {
+  if (!store.get("rm.pinHash")) { toast("● Avval Sozlamalarda PIN o‘rnating"); return; }
+  const names = state.selected ? [...state.selected] : [];
+  if (!names.length) return;
+  let ok = 0;
+  for (const nm of names) { try { const r = await api.post("/api/vault", { file: nm, to: true }); if (r.ok) ok++; } catch {} }
+  setSelectMode(false);
+  loadLibrary();
+  toast(`✓ ${ok} fayl yashirindi`);
+});
+if ($("sel-unvault")) $("sel-unvault").addEventListener("click", async () => {
+  const names = state.selected ? [...state.selected] : [];
+  if (!names.length) return;
+  let ok = 0;
+  for (const nm of names) { try { const r = await api.post("/api/vault", { file: nm, to: false }); if (r.ok) ok++; } catch {} }
+  setSelectMode(false);
+  loadLibrary();
+  toast(`✓ ${ok} fayl chiqarildi`);
+});
+
+wireSwitch("sw-night", "rm.nighton");
+if ($("night-start")) {
+  $("night-start").value = store.get("rm.nightstart") || "02:00";
+  $("night-end").value = store.get("rm.nightend") || "06:00";
+  $("night-start").addEventListener("change", (e) => store.set("rm.nightstart", e.target.value));
+  $("night-end").addEventListener("change", (e) => store.set("rm.nightend", e.target.value));
+}
+
+if ($("lib-import")) $("lib-import").addEventListener("click", () => {
+  try {
+    if (window.ReelBridge && ReelBridge.importFiles) ReelBridge.importFiles();
+    else toast("✕ Faqat ilovada ishlaydi");
+  } catch { toast("✕ Import ochilmadi"); }
+});
+window.__onImported = (n) => {
+  state.libCache = {};
+  loadLibrary();
+  toast(n > 0 ? `✓ ${n} fayl import qilindi` : "● Fayl tanlanmadi");
+};
+
+function myPlaylists() {
+  try { const o = JSON.parse(store.get("rm.myplaylists") || "{}"); return (o && typeof o === "object") ? o : {}; } catch { return {}; }
+}
+function saveMyPlaylists(o) { try { store.set("rm.myplaylists", JSON.stringify(o)); } catch {} }
+let myplMode = "manage";
+function renderMyPl() {
+  const list = $("mypl-list"); if (!list) return;
+  const pls = myPlaylists();
+  const names = Object.keys(pls);
+  list.textContent = "";
+  if (!names.length) { list.textContent = "Playlistlar yo'q"; return; }
+  for (const name of names) {
+    const row = document.createElement("div");
+    row.className = "hist-row";
+    row.innerHTML = `<div class="hist-meta"><b>${esc(name)}</b><small>${pls[name].length} fayl</small></div>`;
+    if (myplMode === "add") {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "btn btn--secondary btn--mini hist-retry"; b.textContent = "Qo'shish";
+      b.addEventListener("click", () => {
+        const cur = myPlaylists(); const arr = cur[name] || [];
+        for (const fn of (state.selected || [])) if (!arr.includes(fn)) arr.push(fn);
+        cur[name] = arr; saveMyPlaylists(cur);
+        closeSheetEl($("mypl-sheet"));
+        setSelectMode(false);
+        toast("✓ Playlistga qo'shildi: " + name);
+      });
+      row.appendChild(b);
+    } else {
+      const play = document.createElement("button");
+      play.type = "button"; play.className = "btn btn--secondary btn--mini hist-retry"; play.textContent = "Ijro";
+      play.addEventListener("click", () => {
+        const files = (myPlaylists()[name] || []).filter(Boolean);
+        if (!files.length) return;
+        closeSheetEl($("mypl-sheet"));
+        state.playQueue = files; state.playIdx = 0;
+        openPlayer("/media/" + encodeURIComponent(files[0]), files[0], /\.(mp3|m4a|aac|flac|ogg|opus|wav)$/i.test(files[0]));
+      });
+      const del = document.createElement("button");
+      del.type = "button"; del.className = "btn btn--ghost btn--mini hist-open"; del.textContent = "O'chirish";
+      del.addEventListener("click", () => {
+        const cur = myPlaylists(); delete cur[name]; saveMyPlaylists(cur); renderMyPl();
+      });
+      row.appendChild(play, del);
+    }
+    list.appendChild(row);
+  }
+}
+function openMyPl(mode) {
+  myplMode = mode;
+  openSheetEl($("mypl-sheet"));
+  renderMyPl();
+}
+if ($("sel-playlist")) $("sel-playlist").addEventListener("click", () => {
+  if (!state.selected || !state.selected.size) { toast("○ Avval fayllarni belgilang"); return; }
+  openMyPl("add");
+});
+if ($("lib-mypl")) $("lib-mypl").addEventListener("click", () => openMyPl("manage"));
+if ($("mypl-close")) $("mypl-close").addEventListener("click", () => closeSheetEl($("mypl-sheet")));
+if ($("mypl-new")) $("mypl-new").addEventListener("click", () => {
+  const pls = myPlaylists();
+  let n = 1; while (pls["Playlist " + n]) n++;
+  const name = "Playlist " + n;
+  pls[name] = myplMode === "add" ? [...(state.selected || [])] : [];
+  saveMyPlaylists(pls);
+  if (myplMode === "add") { closeSheetEl($("mypl-sheet")); setSelectMode(false); }
+  toast("✓ Yaratildi: " + name);
+  renderMyPl();
+});
+
+let bgmTarget = null;
+if ($("pm-bgm")) $("pm-bgm").addEventListener("click", async () => {
+  closeMenu();
+  if (!P.name) return;
+  bgmTarget = P.name;
+  openSheetEl($("bgm-sheet"));
+  const list = $("bgm-list");
+  list.textContent = "Yuklanmoqda…";
+  try {
+    const r = await api.get("/api/library?kind=audio");
+    list.textContent = "";
+    const files = r.files || [];
+    if (!files.length) { list.textContent = "Audio fayllar yo'q"; return; }
+    for (const f of files) {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "picker-row";
+      b.innerHTML = `<span>${esc(f.name)}</span><small>${fmtBytes(f.size || 0)}</small>`;
+      b.addEventListener("click", async () => {
+        closeSheetEl($("bgm-sheet"));
+        try {
+          toast("● Musiqa aralashtirilmoqda…");
+          const rr = await api.post("/api/convert", { file: bgmTarget, op: "mixbgm", params: { bgm: f.name, vol: 0.18 } });
+          if (rr.ok) openMediaPreview(rr.name, "Musiqa bilan tayyor");
+          else toast("✕ " + (rr.error || "xato"));
+        } catch (ex) { toast("✕ " + ex.message); }
+      });
+      list.appendChild(b);
+    }
+  } catch (ex) { list.textContent = "✕ " + ex.message; }
+});
+if ($("bgm-cancel")) $("bgm-cancel").addEventListener("click", () => closeSheetEl($("bgm-sheet")));
+if ($("pm-burnsub")) $("pm-burnsub").addEventListener("click", () => { closeMenu(); openSheetEl($("substyle-sheet")); });
+if ($("sub-cancel")) $("sub-cancel").addEventListener("click", () => closeSheetEl($("substyle-sheet")));
+if ($("sub-burn")) $("sub-burn").addEventListener("click", async () => {
+  closeSheetEl($("substyle-sheet"));
+  if (!P.name) return;
+  try {
+    toast("● Subtitr yoqilmoqda…");
+    const r = await api.post("/api/convert", { file: P.name, op: "burnsub", params: {
+      lang: $("sub-lang").value, size: Number($("sub-size").value),
+      color: $("sub-color").value, pos: $("sub-pos").value,
+    } });
+    if (r.ok) openMediaPreview(r.name, "Subtitrli video tayyor");
+    else toast("✕ " + (r.error || "xato"));
+  } catch (ex) { toast("✕ " + ex.message); }
+});
+
+if ($("org-date")) $("org-date").addEventListener("click", () => {
+  askConfirm({
+    title: "Sana bo'yicha tartiblash",
+    name: "YYYY-MM papkalarga",
+    meta: "Barcha fayllar yuklangan oyi bo'yicha papkalarga ko'chiriladi.",
+    yes: "Tartiblash",
+    onYes: async () => {
+      try {
+        const r = await api.post("/api/organize", { mode: "date" });
+        toast(`✓ ${r.moved || 0} fayl tartiblandi`);
+        state.libCache = {};
+        loadStorage();
+        loadLibrary();
+      } catch (ex) { toast("✕ " + ex.message); }
+    },
+  });
+});
+if ($("watch-auto")) {
+  const paintWA = () => {
+    const d = Number(store.get("rm.watchauto") || 0);
+    $("watch-auto").textContent = "Ko‘rilganlar avto-tozalash: " + (d ? d + " kundan eski" : "o‘chiq");
+  };
+  paintWA();
+  $("watch-auto").addEventListener("click", () => {
+    const cur = Number(store.get("rm.watchauto") || 0);
+    const next = [0, 7, 30][([0, 7, 30].indexOf(cur) + 1) % 3];
+    store.set("rm.watchauto", String(next));
+    paintWA();
+    toast(next ? "● Ko‘rilgan videolar " + next + " kundan keyin korzinaga" : "● Avto-tozalash o‘chiq");
+  });
+}
+async function watchedAutoDelete() {
+  try {
+    const days = Number(store.get("rm.watchauto") || 0);
+    if (!days) return;
+    let times = {}; try { times = JSON.parse(store.get("rm.playtimes") || "{}") || {}; } catch {}
+    const cutoff = Date.now() - days * 86400000;
+    const lists = await Promise.all([
+      api.get("/api/library?kind=video").catch(() => ({ files: [] })),
+      api.get("/api/library?kind=audio").catch(() => ({ files: [] })),
+    ]);
+    let n = 0;
+    for (const f of [].concat(lists[0].files || [], lists[1].files || [])) {
+      const t = times[f.name];
+      if (t && t < cutoff) { try { await api.post("/api/delete", { file: f.name }); n++; } catch {} }
+    }
+    if (n) toast(`● Ko‘rilgan ${n} fayl korzinaga ko‘chirildi`);
+  } catch {}
+}
+function saveBlobText(name, text, type) {
+  const blob = new Blob([text], { type: type || "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+}
+if ($("export-m3u")) $("export-m3u").addEventListener("click", async () => {
+  try {
+    const r = await fetch("/api/export.m3u");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    const text = await r.text();
+    saveBlobText("reel-library.m3u", text, "audio/x-mpegurl");
+    toast("✓ M3U eksport qilindi");
+  } catch (ex) { toast("✕ " + ex.message); }
+});
+if ($("export-links")) $("export-links").addEventListener("click", async () => {
+  try {
+    const r = await api.get("/api/history");
+    const urls = [...new Set((r.rows || []).map((x) => x.url).filter(Boolean))];
+    if (!urls.length) { toast("● Tarix bo‘sh"); return; }
+    saveBlobText("reel-links.txt", urls.join("\n") + "\n");
+    toast(`✓ ${urls.length} havola saqlandi`);
+  } catch (ex) { toast("✕ " + ex.message); }
+});
+
+window.__onStoryImported = (n) => {
+  if (n > 0) {
+    toast(`✓ Hikoya yuklandi (${n})`);
+    state.libCache = {};
+    loadLibrary();
+    if (state.libKind === "stories") loadLibrary();
+  } else {
+    toast("✕ Hikoya topilmadi — qayta login qilib ko'ring");
+  }
+};
+
 /* ---------- upload config (settings) ---------- */
 async function loadUploadConfig() {
   try {
@@ -4016,10 +4488,11 @@ document.addEventListener("visibilitychange", () => {
 
 /* ---------- boot ---------- */
 (async function boot() {
+  applyTheme();
+  await ensureUnlocked();
   /* seed local mode from the shell synchronously; /api/init below then makes
      it authoritative (the server's `local` flag wins over the bridge) */
   setLocalMode(null);
-  applyTheme();
   applyAccent(store.get("rm.accent") || "default");
   /* Diagnostics: mark the moment the first real frame is on screen, so the native
      boot toast can tell "page finished but nothing painted" (render/gating bug)
@@ -4156,6 +4629,8 @@ document.addEventListener("visibilitychange", () => {
   setTimeout(maybeWakeClipboard, 1200);
   flushNetQueue();
   trashAutoPrune();
+  watchedAutoDelete();
+  setInterval(() => { if (inNightWindow()) flushNetQueue(); }, 60000);
   await capReattach();
 
   /* The sheet is share-only. It reappears by itself in exactly two cases: a

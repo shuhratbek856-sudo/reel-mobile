@@ -244,3 +244,121 @@ User asked for every self-added control designed properly, not just the two he n
   `.pl-list .picker-row`.
 - Verified: assembleArm64Release PASS, node --check PASS, release digest matches.
   Still NOT device-tested (visual check on the A05s pending user confirmation).
+
+## UNRELEASED working-tree changes (post-4.46.2, for QwenWork design pass + release)
+
+Status: implemented and compile-verified locally, **intentionally NOT committed,
+NOT pushed, NOT released** per user instruction (user designs better; QwenWork will
+design-polish everything below and cut the release). NOTE: working-tree
+`app/build.gradle` currently reads 4.46.3/20083 (uncommitted, unpublished) — if that
+bump was not intentional, reset it before the real release bump. `git status` shows
+all of this as uncommitted work.
+
+### Story still failing — second deep fix
+After 4.46.1 the session-loss fix landed, but story downloads still failed for the user
+("login qilmagan" style errors). yt-dlp's IG extractor is routinely rejected by IG
+(impersonation/login walls) even with a valid web session. Added direct web-API fallback
+`_ig_story_fallback()` in server.py: single item via `/api/v1/feed/media/{pk}/info/`,
+tray via `web_profile_info` → `/api/v1/feed/reel/{uid}/tray/`, downloads with the session
+cookies + `X-IG-App-ID: 936619743392459`. Tried automatically when the yt-dlp path
+yields nothing; partial tray progress from the yt-dlp path is preserved first.
+NOTE for user: a session destroyed by the pre-4.46.1 browser-export bug cannot be
+recovered — one fresh Kirish login is required before stories can work at all.
+Cookie header builder `_ig_cookie_header()` parses `#HttpOnly_` lines correctly.
+
+### The 17 ideas (all implemented, unreleased)
+1. Seek storyboard preview: `GET /api/previewframe?file=&t=` (ffmpeg pipe JPEG),
+   player `#seek-tip` bubble (throttled fetch, blob URL swap).
+2. Lockscreen controls: framework `MediaSession` in MainActivity
+   (`createMediaSession/updateMediaState`, `Bridge.mediaState`, `window.__mediaCmd`).
+3. Description chapters: MediaProbe gained `description/is_live/chapters`
+   (models.py + engine._probe_from_info + probe_payload); player `#chapters` chip bar;
+   `chaptersFromProbe()` parses yt-dlp chapters or `mm:ss` lines from description.
+4. My playlists: `rm.myplaylists`, sel-bar "Playlistga", `#lib-mypl` + `#mypl-sheet`
+   (add/manage/play/delete), sequential playback via ended-handler queue in openPlayer.
+5. Live: probe `isLive` shows EFIR badge; normal job flow records the live stream.
+6. Chapter/clip range: clip start/end inputs in video view (`parseClipTime`),
+   server `download_ranges` + `force_keyframes_at_cuts` via sanitize_opts whitelist.
+7. Night schedule: `sw-night` + time inputs (`rm.nightstart/end`), `inNightWindow()`
+   gates `mustQueue()`/`flushNetQueue()`, 60s interval flush in boot tail.
+8. Clip-before-download: same clip inputs as (6) — one implementation covers both.
+9. Gallery import: `Bridge.importFiles()` (ACTION_OPEN_DOCUMENT multi, persistable perms,
+   request 73 handled in onActivityResult → copies into Reel dir) + `#lib-import` button +
+   `window.__onImported` refresh. (#9 in the chat list.)
+10. BGM mix: player menu `pm-bgm` → audio picker sheet → convert op `mixbgm`
+    (amix with volume, `-shortest`).
+11. Styled subtitle burn: `pm-burnsub` → style sheet (lang/size/color/pos) →
+    convert op `burnsub` (finds sidecar sub file, ffmpeg subtitles filter, force_style).
+12. PIN lock: `#lock-screen` overlay gated at boot start (`ensureUnlocked()` awaited first
+    in boot IIFE; sha256 via crypto.subtle with djb2 fallback; Settings → PIN qulf).
+13. Private vault: `vault_` prefix files hidden from all library kinds except new
+    `vault` kind (`#seg-vault`, shown only with PIN set + unlocked this session);
+    `POST /api/vault {file,to}` runame; sel-bar Yashirish/Chiqarish buttons.
+14. Auto-delete watched: `rm.watchauto` cycle (0/7/30d) + `rm.playtimes` (recorded in
+    bumpPlay); `watchedAutoDelete()` at boot moves stale watched files to trash.
+15. Auto-organize: Settings → "Sana bo‘yicha tartiblash" → `POST /api/organize`
+    (YYYY-MM folders by mtime; library already recurses 1 level since 4.46.0).
+16. M3U export: `GET /api/export.m3u` (depth-1 walk, LAN host from Host header) +
+    `reel-links.txt` history-URL export button.
+17. (Chat list #17 was history-links export — same item as 16's second button.)
+
+Also: `POST /api/previewframe` is GET; live/clip/night need no server clock changes.
+Verified locally: node --check PASS, python ast.parse PASS (server/mobile_entry/engine/models),
+`assembleArm64Release` PASS (compile check only — APK in app/build/outputs is UNVERSIONED
+build output of working tree, do not ship as-is without design pass + version bump).
+NEXT (QwenWork): design-polish ALL of the above controls/sheets, bump version
+(suggest 4.47.0), build, copy APK to release/+outputs, update release/app.json,
+commit all, tag, push, GitHub Release, verify latest/download/app.json.
+User must re-login IG once before story testing (see above).
+
+### Story round 2 (still unreleased, same working tree)
+User re-reported story failure after 4.46.1. Fixes on top of the above:
+- `_ig_story_fallback` tray bug fixed: IG reel endpoint nests items under
+  `"reel"."items"` (top-level `"items"` was always empty); endpoint corrected to
+  `/api/v1/feed/reel/{uid}/`; highlights URLs (`/stories/highlights/{id}/`) handled
+  via the reel endpoint instead of the user-profile path.
+- New layer `_ig_og_scrape()`: og:video/og:image meta scrape with session cookies.
+- New last-resort native layer: `IgStoryGrabActivity` (logged-in WebView sniffing
+  CDN media URLs + DOM sources, writes `files/reel/story_urls.json`),
+  `Bridge.grabStory(url)` (request 74), `handleStoryGrabResult` →
+  `POST /api/igimport` (`_ig_import_urls`, CDN host allowlist) →
+  `window.__onStoryImported(count)`. JS stories submit auto-invokes grabStory on
+  /api/photos failure. Layer order: yt-dlp → direct IG APIs → og scrape → WebView grab.
+- An independent subagent audit of the whole story path was launched
+  (ses_daa0f6577ffezL0iDcHPD3hxCE); incorporate its findings before release.
+- Verified: node --check PASS, python ast.parse PASS, assembleArm64Release PASS.
+  Still NOT committed/pushed/released; version in working tree build.gradle is
+  currently 4.46.3/20083 UNCOMMITTED (not bumped by this agent in this round —
+  QwenWork to confirm/adjust before release). Installed 4.46.2 users still need
+  ONE fresh IG login (session was destroyed by the pre-4.46.1 export bug).
+
+### Story round 3 — independent subagent audit (15 defects) + fixes
+A very-thorough explore subagent audited the whole story path; all ranked defects
+addressed in the working tree (still uncommitted/unreleased):
+1. CRITICAL profile desync: server re-reads authoritative pointer file
+   `ig_profile.txt` (written synchronously by Bridge.setIgProfile) on EVERY
+   `_ig_cookie_path()` call — env-at-import snapshot is only a fallback.
+2. UA mismatch: `IG_DESKTOP_UA` now byte-identical to IgLoginActivity's
+   Windows Chrome UA (was Linux/Android UA claiming to be identical).
+3. Stories submit never waited: `waitEngineReady()` (poll /api/init ≤15s) before
+   POST /api/photos; ig-login click now wakes engine; refreshIgStatus paints
+   "tekshirilmoqda…" instead of "kirmagan" while warming.
+4. grabStory rescue was unreachable for HTTP-200 domain failures (only in catch):
+   now also invoked in the `r.ok == false` stories branch.
+5. Highlights poison: bogus `/stories/highlights/` tray target no longer appended
+   (and no longer clobbers last_err).
+6. Fallback single-try abort: each strategy (media-info / profile+tray / og) now
+   isolated in `_try()`; tray-only URLs handled via second regex.
+7. uid read from pk OR id; X-CSRFToken header added from csrftoken cookie;
+   username URL-quoted in web_profile_info.
+8. IgLoginActivity: jar cleared at login start (no stale-session capture);
+   capture now also requires `ds_user_id`.
+9. BrowserActivity: cookie export writes temp file + atomic rename; download
+   POST now JOINs the writer thread (no 250ms race).
+10. Logout deletes BOTH profile cookie files. `_ig_has_session` skips expired
+    lines. Fallback downloads go to `.part` temp + size-checked rename; largest
+    image candidate picked by area.
+Verified: node --check PASS, python ast.parse PASS, assembleArm64Release PASS.
+Still NOT device-tested and NOT released (QwenWork: design pass + bump + release).
+User action required: ONE fresh IG login after updating (old sessions were
+destroyed by the pre-4.46.1 export bug and cannot be recovered).

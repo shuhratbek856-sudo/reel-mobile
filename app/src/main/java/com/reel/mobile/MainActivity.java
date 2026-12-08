@@ -26,6 +26,9 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.view.WindowManager;
 import android.provider.MediaStore;
 import android.provider.Settings;
@@ -168,6 +171,7 @@ public class MainActivity extends Activity {
     private volatile boolean swPurgeSettled = false;
     private volatile boolean bootWatchArmed = false;
     private volatile boolean bootWatchReloaded = false;
+    private MediaSession mediaSession = null;
     private static final int REQ_IG_LOGIN = 71;
     private FrameLayout rootView;
     private int insetTop = 0, insetBottom = 0, insetLeft = 0, insetRight = 0;
@@ -225,6 +229,46 @@ public class MainActivity extends Activity {
        PiP window to exactly that. */
     private volatile boolean videoPlaying = false;
     private volatile float vx = 0, vy = 0, vw = 0, vh = 0;
+
+    /** Lockscreen / media-button controls for the in-app player (framework
+        MediaSession, no extra dependency). The page pushes title/playing/
+        position via Bridge.mediaState; transport keys come back as JS calls. */
+    private void createMediaSession() {
+        try {
+            mediaSession = new MediaSession(this, "Reel");
+            mediaSession.setCallback(new MediaSession.Callback() {
+                @Override public void onPlay() { mediaCmd("play"); }
+                @Override public void onPause() { mediaCmd("pause"); }
+                @Override public void onStop() { mediaCmd("pause"); }
+                @Override public void onSeekTo(long pos) { mediaCmd("seek:" + pos); }
+            });
+            mediaSession.setActive(true);
+        } catch (Throwable ignored) {
+            mediaSession = null;
+        }
+    }
+
+    private void mediaCmd(String cmd) {
+        if (web != null) web.evaluateJavascript("window.__mediaCmd&&window.__mediaCmd('" + cmd + "')", null);
+    }
+
+    private void updateMediaState(String title, boolean playing, long posMs, long durMs) {
+        if (mediaSession == null) return;
+        try {
+            MediaMetadata.Builder mb = new MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, title == null ? "Reel" : title)
+                    .putString(MediaMetadata.METADATA_KEY_ALBUM, "Reel");
+            if (durMs > 0) mb.putLong(MediaMetadata.METADATA_KEY_DURATION, durMs);
+            mediaSession.setMetadata(mb.build());
+            int st = playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
+            mediaSession.setPlaybackState(new PlaybackState.Builder()
+                    .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                            | PlaybackState.ACTION_STOP | PlaybackState.ACTION_SEEK_TO
+                            | PlaybackState.ACTION_PLAY_PAUSE)
+                    .setState(st, Math.max(0, posMs), playing ? 1.0f : 0.0f)
+                    .build());
+        } catch (Throwable ignored) {}
+    }
 
     /** Serve a static web asset from the extracted web/ dir (with the
         process-lifetime byte cache), or null to let the request through.
@@ -362,6 +406,7 @@ public class MainActivity extends Activity {
             }
         });
         installServiceWorkerClient();
+        createMediaSession();
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -961,9 +1006,129 @@ public class MainActivity extends Activity {
         updatePoll.postDelayed(updatePollTick, 60000);
     }
 
+    /** Copy gallery picks (request 73) into the downloads dir on a worker thread. */
+    private void handleImportResult(int res, Intent data) {
+        if (res != RESULT_OK || data == null) return;
+        final java.util.List<Uri> uris = new java.util.ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                uris.add(data.getClipData().getItemAt(i).getUri());
+            }
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        if (uris.isEmpty()) return;
+        new Thread(new Runnable() {
+            @Override public void run() {
+                File dir = new File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "Reel");
+                dir.mkdirs();
+                int ok = 0;
+                for (Uri uri : uris) {
+                    try {
+                        try {
+                            getContentResolver().takePersistableUriPermission(
+                                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        } catch (Throwable ignored) {}
+                        String name = queryDisplayName(uri);
+                        if (name == null || name.isEmpty()) name = "import_" + System.currentTimeMillis();
+                        name = name.replace("/", "_").replace("\\", "_").replace("..", "").trim();
+                        if (name.isEmpty()) name = "import_" + System.currentTimeMillis();
+                        File dest = new File(dir, name);
+                        int n = 0;
+                        while (dest.exists()) {
+                            n++;
+                            dest = new File(dir, n + "_" + name);
+                        }
+                        InputStream in = getContentResolver().openInputStream(uri);
+                        if (in == null) continue;
+                        OutputStream out = new FileOutputStream(dest);
+                        pump(in, out);
+                        out.close();
+                        in.close();
+                        ok++;
+                    } catch (Exception ignored) {}
+                }
+                final int done = ok;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (web != null) {
+                            web.evaluateJavascript(
+                                    "window.__onImported&&window.__onImported(" + done + ")", null);
+                        }
+                    }
+                });
+            }
+        }, "reel-import").start();
+    }
+
+    /** Story-grab result (request 74): hand sniffed CDN URLs to the embedded
+        server importer and report the count back to the page. */
+    private void handleStoryGrabResult(int res) {
+        if (res != RESULT_OK) {
+            if (web != null) web.evaluateJavascript("window.__onStoryImported&&window.__onStoryImported(0)", null);
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override public void run() {
+                int count = 0;
+                try {
+                    File f = new File(new File(getFilesDir(), "reel"), "story_urls.json");
+                    if (f.isFile()) {
+                        byte[] buf = new byte[(int) f.length()];
+                        InputStream in = new FileInputStream(f);
+                        int n = in.read(buf);
+                        in.close();
+                        org.json.JSONArray arr = new org.json.JSONArray(
+                                new String(buf, 0, Math.max(0, n), "UTF-8"));
+                        org.json.JSONArray payload = new org.json.JSONArray();
+                        for (int i = 0; i < arr.length(); i++) payload.put(arr.optString(i, ""));
+                        HttpURLConnection c = (HttpURLConnection)
+                                new URL("http://" + LOCAL + "/api/igimport").openConnection();
+                        c.setRequestMethod("POST");
+                        c.setDoOutput(true);
+                        c.setConnectTimeout(5000);
+                        c.setReadTimeout(120000);
+                        OutputStream os = c.getOutputStream();
+                        os.write(new JSONObject().put("urls", payload).toString().getBytes("UTF-8"));
+                        os.close();
+                        if (c.getResponseCode() == 200) {
+                            ByteArrayOutputStream respBuf = new ByteArrayOutputStream();
+                            InputStream rin = c.getInputStream();
+                            pump(rin, respBuf);
+                            rin.close();
+                            count = new JSONObject(respBuf.toString("UTF-8")).optInt("count", 0);
+                        }
+                        c.disconnect();
+                    }
+                } catch (Exception ignored) {}
+                final int doneCount = count;
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (web != null) {
+                            web.evaluateJavascript(
+                                    "window.__onStoryImported&&window.__onStoryImported(" + doneCount + ")", null);
+                        }
+                    }
+                });
+            }
+        }, "reel-story-grab").start();
+    }
+
+    private String queryDisplayName(Uri uri) {
+        try (android.database.Cursor c = getContentResolver().query(uri, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) return c.getString(idx);
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == 73) { handleImportResult(res, data); return; }
+        if (req == 74) { handleStoryGrabResult(res); return; }
         if (req != REQ_IG_LOGIN) return;
         boolean ok = res == RESULT_OK && data != null && data.getBooleanExtra("loggedIn", false);
         // Tell the web UI the instant the login window closes (it also re-polls
@@ -996,6 +1161,8 @@ public class MainActivity extends Activity {
         /* The server thread dies with the process; nothing to unbind. Detach the
            bridge and any fullscreen video so the WebView (and its inner Bridge
            holding this Activity) cannot outlive the activity. */
+        try { if (mediaSession != null) mediaSession.release(); } catch (Throwable ignored) {}
+        mediaSession = null;
         if (web != null) {
             try {
                 exitVideoFullscreen();
@@ -1515,6 +1682,55 @@ public class MainActivity extends Activity {
             } catch (Throwable ignored) {}
         }
 
+        /** Player → lockscreen state push: {"title","playing","pos","dur"} (ms). */
+        @JavascriptInterface
+        public void mediaState(String json) {
+            try {
+                JSONObject o = new JSONObject(json);
+                updateMediaState(o.optString("title", "Reel"),
+                        o.optBoolean("playing", false),
+                        o.optLong("pos", 0), o.optLong("dur", 0));
+            } catch (Throwable ignored) {}
+        }
+
+        /** Pick files from the phone gallery/storage and copy them into the
+            on-device downloads dir so they appear in the library. */
+        @JavascriptInterface
+        public void importFiles() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        i.setType("*/*");
+                        i.putExtra(Intent.EXTRA_MIME_TYPES,
+                                new String[]{"video/*", "image/*", "audio/*"});
+                        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                        startActivityForResult(i, 73);
+                    } catch (Throwable ignored) {
+                        toast("Fayl tanlash ochilmadi");
+                    }
+                }
+            });
+        }
+
+        /** Last-resort story grab: open the story in a logged-in WebView and
+            sniff its CDN media URLs (see IgStoryGrabActivity). */
+        @JavascriptInterface
+        public void grabStory(final String url) {
+            if (url == null || url.isEmpty()) return;
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Intent i = new Intent(MainActivity.this, IgStoryGrabActivity.class);
+                        i.putExtra("url", url);
+                        startActivityForResult(i, 74);
+                    } catch (Throwable ignored) {}
+                }
+            });
+        }
+
         /** Instagram cookie profile switch (Settings): remembers the active
             cookie file for the Java login screens and tells the embedded
             server to reload cookies from it. */
@@ -1522,6 +1738,16 @@ public class MainActivity extends Activity {
         public void setIgProfile(final String file) {
             final String safe = "cookies2.txt".equals(file) ? "cookies2.txt" : "cookies.txt";
             prefs().edit().putString("ig_profile_file", safe).apply();
+            /* Authoritative pointer for the embedded server: it re-reads this
+               file per request, so a profile switch can never desync from
+               the login screens even if the HTTP POST below races startup. */
+            try {
+                File pf = new File(new File(getFilesDir(), "reel"), "ig_profile.txt");
+                pf.getParentFile().mkdirs();
+                FileOutputStream fos = new FileOutputStream(pf);
+                fos.write(safe.getBytes("UTF-8"));
+                fos.close();
+            } catch (Throwable ignored) {}
             new Thread(new Runnable() {
                 @Override public void run() {
                     try {
@@ -1737,6 +1963,7 @@ public class MainActivity extends Activity {
                 @Override public void run() {
                     try {
                         new File(new File(getFilesDir(), "reel"), "cookies.txt").delete();
+                        new File(new File(getFilesDir(), "reel"), "cookies2.txt").delete();
                         CookieManager cm = CookieManager.getInstance();
                         cm.removeAllCookie();
                         cm.flush();

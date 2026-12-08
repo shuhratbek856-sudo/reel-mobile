@@ -202,6 +202,12 @@ def _probe_from_info(url: str, info: dict) -> MediaProbe:
             if isinstance(candidate, dict) and candidate.get("url"):
                 thumbnail = candidate["url"]
                 break
+    chapters = []
+    for c in (info.get("chapters") or []):
+        if isinstance(c, dict):
+            chapters.append({"start": float(c.get("start_time") or 0),
+                             "end": float(c.get("end_time") or 0),
+                             "title": str(c.get("title") or "")})
     return MediaProbe(
         url=url,
         title=info.get("title") or (info.get("id", "") if is_pl else url),
@@ -213,6 +219,9 @@ def _probe_from_info(url: str, info: dict) -> MediaProbe:
         resolution=res,
         thumbnail=thumbnail,
         available_heights=available_heights,
+        description=(info.get("description") or "")[:4000],
+        is_live=bool(info.get("is_live")),
+        chapters=chapters,
     )
 
 

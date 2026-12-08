@@ -81,6 +81,13 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize"
             android:theme="@android:style/Theme.Black.NoTitleBar" />
+        <activity
+            android:name=".IgStoryGrabActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar" />
+
         <!-- Quick Settings tile + home-screen widget: one tap into capture -->
         <service
             android:name=".QuickCaptureTile"
