@@ -4153,7 +4153,7 @@ document.addEventListener("visibilitychange", () => {
     else if (tabParam === "new") { show("home"); setTab("home"); setTimeout(() => { const u = $("url"); if (u) u.focus(); }, 350); }
   }
 
-  maybeWakeClipboard();
+  setTimeout(maybeWakeClipboard, 1200);
   flushNetQueue();
   trashAutoPrune();
   await capReattach();

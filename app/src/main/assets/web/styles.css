@@ -1541,3 +1541,21 @@ main { will-change: opacity; }
 .file-fav.is-on { color: var(--accent); }
 .file-fav.is-on svg path { fill: currentColor; }
 #alt-client { margin-top: 6px; }
+
+/* v4.46.1 design polish: every v4.46 control gets hover + press feedback,
+   and the fragments chips sit in their own left-aligned row (not squeezed
+   against the settings edge by the space-between field row). */
+.frag-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.frag-row .brate { flex: 0 0 auto; }
+.brate:active { transform: scale(0.93); }
+.fn-tpl:active { transform: scale(0.96); }
+#combo-start:active, #pl-open:active { transform: scale(0.98); }
+.pl-list .picker-row:active { transform: scale(0.99); }
+@media (hover: hover) and (pointer: fine) {
+  .brate:hover { border-color: var(--text-muted); }
+  .seg button:hover { color: var(--text); }
+  .fn-tpl:hover { background: var(--surface-2, rgba(0,0,0,.05)); }
+  .hist-retry:hover, .hist-open:hover { filter: brightness(1.07); }
+  #lib-grid:hover { color: var(--text); }
+  .file-fav:hover { color: var(--accent); }
+}

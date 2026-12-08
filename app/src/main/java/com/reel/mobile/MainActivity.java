@@ -226,6 +226,59 @@ public class MainActivity extends Activity {
     private volatile boolean videoPlaying = false;
     private volatile float vx = 0, vy = 0, vw = 0, vh = 0;
 
+    /** Serve a static web asset from the extracted web/ dir (with the
+        process-lifetime byte cache), or null to let the request through.
+        Shared by the page client and the ServiceWorker client: the latter
+        means even a still-registered stale SW cannot serve a mismatched
+        cached bundle after an update — its fetches come through here first,
+        eliminating the frozen-home window right after an update. */
+    private WebResourceResponse serveStaticRequest(WebResourceRequest request) {
+        try {
+            File dir = webDir;
+            if (dir == null || !"GET".equals(request.getMethod())) return null;
+            String url = request.getUrl().toString();
+            if (!url.startsWith("http://" + LOCAL + "/") && !url.equals("http://" + LOCAL)) return null;
+            String path = request.getUrl().getPath();
+            if (path == null || path.isEmpty()) path = "/";
+            if (path.startsWith("/api/") || path.startsWith("/media/")) return null;
+            File f;
+            if (path.equals("/") || path.equals("/share") || !path.contains(".")) {
+                f = new File(dir, "index.html");
+            } else {
+                File cand = new File(dir, path.substring(1));
+                String canon = cand.getCanonicalPath();
+                String root = dir.getCanonicalPath();
+                f = canon.startsWith(root + File.separator) ? cand : new File(dir, "index.html");
+            }
+            if (!f.isFile()) return null;
+            String mime = mimeFor(f.getName());
+            boolean text = mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json");
+            String cacheKey = f.getAbsolutePath();
+            byte[] bytes = WEB_CACHE.get(cacheKey);
+            if (bytes == null) {
+                bytes = readAllFile(f);
+                WEB_CACHE.put(cacheKey, bytes);
+            }
+            WebResourceResponse resp = new WebResourceResponse(mime, text ? "UTF-8" : null, new ByteArrayInputStream(bytes));
+            resp.setStatusCodeAndReasonPhrase(200, "OK");
+            return resp;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void installServiceWorkerClient() {
+        try {
+            android.webkit.ServiceWorkerController.getInstance().setServiceWorkerClient(
+                    new android.webkit.ServiceWorkerClient() {
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+                            return serveStaticRequest(request);
+                        }
+                    });
+        } catch (Throwable ignored) { /* older WebView providers */ }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     @Override
     protected void onCreate(Bundle state) {
@@ -308,6 +361,7 @@ public class MainActivity extends Activity {
                 saveToPhone(url, userAgent, contentDisposition, mimeType, contentLength);
             }
         });
+        installServiceWorkerClient();
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -323,38 +377,7 @@ public class MainActivity extends Activity {
                the first ~10s interactive instead of a frozen boot panel. */
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                try {
-                    File dir = webDir;
-                    if (dir == null || !request.getMethod().equals("GET")) return null;
-                    String url = request.getUrl().toString();
-                    if (!url.startsWith("http://" + LOCAL + "/") && !url.equals("http://" + LOCAL)) return null;
-                    String path = request.getUrl().getPath();
-                    if (path == null || path.isEmpty()) path = "/";
-                    if (path.startsWith("/api/") || path.startsWith("/media/")) return null;
-                    File f;
-                    if (path.equals("/") || path.equals("/share") || !path.contains(".")) {
-                        f = new File(dir, "index.html");
-                    } else {
-                        File cand = new File(dir, path.substring(1));
-                        String canon = cand.getCanonicalPath();
-                        String root = dir.getCanonicalPath();
-                        f = canon.startsWith(root + File.separator) ? cand : new File(dir, "index.html");
-                    }
-                    if (!f.isFile()) return null;
-                    String mime = mimeFor(f.getName());
-                    boolean text = mime.startsWith("text/") || mime.contains("javascript") || mime.contains("json");
-                    String cacheKey = f.getAbsolutePath();
-                    byte[] bytes = WEB_CACHE.get(cacheKey);
-                    if (bytes == null) {
-                        bytes = readAllFile(f);
-                        WEB_CACHE.put(cacheKey, bytes);
-                    }
-                    WebResourceResponse resp = new WebResourceResponse(mime, text ? "UTF-8" : null, new ByteArrayInputStream(bytes));
-                    resp.setStatusCodeAndReasonPhrase(200, "OK");
-                    return resp;
-                } catch (Exception e) {
-                    return null;
-                }
+                return serveStaticRequest(request);
             }
 
             @Override

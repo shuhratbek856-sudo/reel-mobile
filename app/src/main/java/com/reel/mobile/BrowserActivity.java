@@ -375,7 +375,11 @@ public class BrowserActivity extends Activity {
             try {
                 String line;
                 while ((line = br.readLine()) != null) {
-                    if (line.startsWith("#") || line.trim().isEmpty()) continue;
+                    if (line.trim().isEmpty()) continue;
+                    /* Keep #HttpOnly_ DATA lines (the IG sessionid lives
+                       there) — only real header comments are dropped.
+                       Dropping them silently destroyed the IG login. */
+                    if (line.startsWith("#") && !line.startsWith("#HttpOnly_")) continue;
                     String[] f = line.split("\t");
                     if (f.length < 7) continue;
                     String d = f[0];

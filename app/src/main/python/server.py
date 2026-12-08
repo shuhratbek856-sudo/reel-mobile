@@ -726,6 +726,8 @@ def _ig_has_session(ck: Path) -> bool:
             f = body.split("\t")          # domain flag path secure expiry name value
             if len(f) >= 7 and f[5].strip() == "sessionid" and f[6].strip():
                 return True
+            if len(f) >= 2 and f[-2].strip() == "sessionid" and f[-1].strip():
+                return True
     except OSError:
         return False
     return False
@@ -798,8 +800,9 @@ def download_photos(url: str, kind: str = "photos") -> dict:
     if kind == "stories":
         prefix = "hikoya"
         if not has_session:
+            why = "fayl yo'q" if not ck.exists() else "faylda sessiya yo'q"
             return {"ok": False, "error":
-                    "Instagram sessiyasi topilmadi - 'Kirish' orqali qayta kiring"}
+                    f"Instagram sessiyasi topilmadi ({why}) - 'Kirish' orqali qayta kiring"}
 
         def _run(target, items, tray=False):
             # ignoreerrors=False => the REAL reason reaches us instead of None.
@@ -2847,7 +2850,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"lines": lines})
         if path == "/api/auth":
             ck = _ig_cookie_path()
-            return self._json({"loggedIn": ck.exists(), "session": _ig_has_session(ck)})
+            try:
+                sz = ck.stat().st_size if ck.exists() else 0
+            except OSError:
+                sz = 0
+            return self._json({"loggedIn": ck.exists(), "session": _ig_has_session(ck),
+                               "profile": IG_PROFILE.get("file", "cookies.txt"),
+                               "diag": {"exists": ck.exists(), "bytes": sz}})
         if path == "/api/serper":
             k = serper_key()
             return self._json({"set": bool(k), "tail": k[-4:] if len(k) >= 4 else ("*" if k else "")})
