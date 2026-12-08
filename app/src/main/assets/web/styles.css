@@ -219,7 +219,7 @@ html[data-theme="dark"] .blob { opacity: 0.3; }
   display: grid; place-items: center; width: 44px; height: 44px;
   border: 1px solid var(--line); border-radius: 12px;
   background: var(--surface); box-shadow: var(--shadow-sm); color: var(--text-muted);
-  transition: transform var(--duration-fast) var(--ease-out), color var(--duration-fast) ease;
+  transition: transform var(--duration-fast) var(--ease-out), color var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
 .icon-btn:active { transform: scale(0.94); }
 .icon-btn[hidden] { display: none; }
@@ -563,7 +563,7 @@ h1.h1--sm { font-size: 24px; }
 .up-btns .btn { flex: 1; }
 /* accent chips */
 .accent-chips { display: flex; gap: 12px; margin-top: 8px; }
-.accent-dot { width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--line); cursor: pointer; }
+.accent-dot { width: 34px; height: 34px; border-radius: 50%; border: 2px solid var(--line); cursor: pointer; transition: transform var(--duration-fast) var(--ease-out), border-color var(--duration-fast) ease; }
 .accent-dot[data-acc="default"] { background: linear-gradient(135deg,#1d1d26,#8b8b96); }
 .accent-dot[data-acc="blue"] { background: #4a86ff; }
 .accent-dot[data-acc="violet"] { background: #8b6bff; }
@@ -1299,7 +1299,7 @@ html[data-local="1"] #server-edit { display: none; }
 @keyframes pulse { from { transform: scale(0.6); opacity: 0.7; } to { transform: scale(1.7); opacity: 0; } }
 
 /* springy toggles + chips */
-.switch i { transition: background var(--duration-spring) var(--ease-spring); }
+.switch i { transition: background var(--duration-spring) var(--ease-spring), box-shadow var(--duration-base) var(--ease-out); }
 .switch i::after { transition: transform var(--duration-spring) var(--ease-spring); }
 .q-chip:active, .brate:active, .lib-tool-btn:active { transform: scale(0.93); }
 .q-chip, .brate, .lib-tool-btn { transition: transform var(--duration-base) var(--ease-spring-soft), background var(--duration-base) ease, color var(--duration-base) ease, border-color var(--duration-base) ease; }
@@ -1629,6 +1629,12 @@ main { will-change: opacity; }
   .hist-row:hover { background: var(--surface-2, rgba(0,0,0,.04)); }
   #lib-grid:hover { color: var(--text); }
   .file-fav:hover { color: var(--accent); }
+  /* v4.47.2: hover was missing on these controls entirely */
+  .lib-tool-btn:hover { color: var(--text); border-color: var(--text-faint); }
+  .icon-btn:hover { border-color: var(--text-faint); color: var(--text); }
+  .accent-dot:hover { transform: scale(1.09); }
+  .switch:hover i { box-shadow: 0 0 0 4px var(--surface-2); }
+  .repo-input:hover, .edit-text:hover, .lib-search:hover { border-color: var(--text-muted); }
 }
 
 /* v4.46.3 (unreleased): text preview sheet */
