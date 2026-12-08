@@ -763,22 +763,60 @@ public class MainActivity extends Activity {
             }
         }, "reel-warm").start();
 
-        /* 6. Termux libraries (ffmpeg's ~91 deps, 47 MB) — unpacked now, AFTER the
-              server is already answering, so it never delays the first screen or /api. */
-        try {
-            // Background priority: decompression must not steal cores from the
-            // WebView renderer/UI on a 4-core-class phone (A05s).
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
-            File stamp = new File(tmxlib, ".done");
-            if (!slurp(stamp).equals(BuildConfig.VERSION_NAME)) {
-                deleteRecursive(tmxlib);
-                tmxlib.mkdirs();
-                unzipAsset("tmxlib.zip", tmxlib);
-                write(stamp, BuildConfig.VERSION_NAME);
+        /* 6. Termux libraries (ffmpeg's ~91 deps, 46 MB) — unpacked now, AFTER the
+              server is already answering, so it never delays the first screen or /api.
+              Runs on its own background thread; guarded by a version stamp AND a
+              completeness check so a truncated/interrupted unzip (ffmpeg would then
+              fail to link libz.so.1) is detected and re-run instead of silently
+              stamped complete. */
+        new Thread(new Runnable() {
+            @Override public void run() {
+                // Background priority: decompression must not steal cores from the
+                // WebView renderer/UI on a 4-core-class phone (A05s).
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                extractTmxlib(tmxlib, false);
             }
+        }, "reel-tmxlib").start();
+    }
+
+    /** Unpack the Termux shared libraries ffmpeg links against, if needed.
+        Runs the unzip only when the version stamp is stale OR a completeness
+        check finds a sentinel lib missing (interrupted/partial unpack). Writes
+        the stamp ONLY after the libs verify complete, so a failed pass retries
+        on the next launch (or on a manual re-extract). */
+    private boolean extractTmxlib(File tmxlib, boolean force) {
+        try {
+            File stamp = new File(tmxlib, ".done");
+            if (!force && slurp(stamp).equals(BuildConfig.VERSION_NAME) && tmxlibComplete(tmxlib)) {
+                return true;
+            }
+            deleteRecursive(tmxlib);
+            tmxlib.mkdirs();
+            unzipAsset("tmxlib.zip", tmxlib);
+            if (tmxlibComplete(tmxlib)) {
+                write(stamp, BuildConfig.VERSION_NAME);
+                return true;
+            }
+            // second attempt for a transient partial read (eMMC hiccup mid-unzip)
+            deleteRecursive(tmxlib);
+            tmxlib.mkdirs();
+            unzipAsset("tmxlib.zip", tmxlib);
+            boolean ok = tmxlibComplete(tmxlib);
+            if (ok) write(stamp, BuildConfig.VERSION_NAME);
+            else bootError = "tmxlib: kutubxona to'liq ochilmadi";
+            return ok;
         } catch (Exception e) {
             bootError = "tmxlib: " + brief(e);
+            return false;
         }
+    }
+
+    /** Sentinel libs spanning the archive (early, middle, last) so a truncated
+        unzip is caught even though libz.so.1 is near the end of the entries. */
+    private static boolean tmxlibComplete(File dir) {
+        return new File(dir, "libavcodec.so.63").isFile()
+            && new File(dir, "libssl.so.3").isFile()
+            && new File(dir, "libz.so.1").isFile();
     }
 
     private boolean ping() {
@@ -2032,6 +2070,29 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String lanAddress() {
             return "http://" + lanIpAddress() + ":" + PORT;
+        }
+
+        /** Force a re-unpack of the Termux libs (ffmpeg recovery): the user taps it
+            when Settings shows ffmpeg "yo'q" after a partial/interrupted unzip.
+            Runs in the background and calls window.__ffmpegReextract(ok) when done. */
+        @JavascriptInterface
+        public void reextractLibs() {
+            new Thread(new Runnable() {
+                @Override public void run() {
+                    android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                    final boolean ok = extractTmxlib(new File(new File(getFilesDir(), "reel"), "tmxlib"), true);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            if (web != null) {
+                                try {
+                                    web.evaluateJavascript(
+                                        "window.__ffmpegReextract&&window.__ffmpegReextract(" + (ok ? "true" : "false") + ")", null);
+                                } catch (Throwable ignored) {}
+                            }
+                        }
+                    });
+                }
+            }, "reel-reextract").start();
         }
 
         /** Pick a gallery folder to watch (SAF tree, persistable grant). */

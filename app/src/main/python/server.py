@@ -258,14 +258,17 @@ _FF_OK: bool | None = None
 _FF_INFO: dict = {}
 
 
-def ffmpeg_available() -> bool:
-    """Is the bundled ffmpeg actually runnable? yt-dlp needs it to merge separate
-    video+audio streams; if it cannot run we prefer a single progressive format so
-    downloads still succeed (this fixes the 'ffmpeg is not installed' abort on
-    devices where the ffmpeg binary is present but not executable)."""
+def _tmxlib_ready() -> bool:
+    """True once the background Termux-lib unpack has produced the sentinel ffmpeg
+    dep (libz.so.1). LD_LIBRARY_PATH's first entry is files/tmxlib (set by
+    mobile_entry). Used to auto-heal a cached 'ffmpeg unavailable' probe that ran
+    before the unzip finished."""
+    p = os.environ.get("LD_LIBRARY_PATH", "").split(":")[0].strip()
+    return bool(p) and Path(p, "libz.so.1").is_file()
+
+
+def _ffmpeg_probe() -> bool:
     global _FF_OK, _FF_INFO
-    if _FF_OK is not None:
-        return _FF_OK
     info: dict = {"path": ffmpeg_bin()}
     try:
         cp = subprocess.run([info["path"], "-hide_banner", "-version"],
@@ -278,6 +281,25 @@ def ffmpeg_available() -> bool:
         _FF_OK = False
         info["exception"] = str(exc)[:200]
     _FF_INFO = info
+    return _FF_OK
+
+
+def ffmpeg_available(force: bool = False) -> bool:
+    """Is the bundled ffmpeg actually runnable? yt-dlp needs it to merge separate
+    video+audio streams; if it cannot run we prefer a single progressive format so
+    downloads still succeed (this fixes the 'ffmpeg is not installed' abort on
+    devices where the ffmpeg binary is present but not executable).
+
+    The result is cached because it is polled on the download hot path. The Termux
+    library unpack (MainActivity step 6) runs in the BACKGROUND after the server is
+    already up, so an early probe can legitimately fail with 'libz.so.1 not found'
+    while the unzip is still going. Status callers pass force=True to re-run the
+    real check; a cached failure also self-heals once the sentinel lib appears."""
+    global _FF_OK
+    if _FF_OK is None or force:
+        return _ffmpeg_probe()
+    if _FF_OK is False and _tmxlib_ready():
+        return _ffmpeg_probe()  # unpack finished after our early probe — re-check
     return _FF_OK
 
 
@@ -3293,7 +3315,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/engine":
             return self._json(engine_status())
         if path == "/api/ffmpeg":
-            ffmpeg_available()  # populate _FF_INFO
+            ffmpeg_available(force=True)  # re-run the real check; populate _FF_INFO
             return self._json({"available": _FF_OK,
                                "location": ffmpeg_opts().get("ffmpeg_location", ""),
                                "path": _FF_INFO.get("path", ""),
@@ -3351,7 +3373,20 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/history":
             store = history.HistoryStore(path=str(Path(videodl_config.DATA_DIR) / "history.db"))
             try:
-                return self._json({"rows": [dict(r) for r in store.recent(30)]})
+                rows = []
+                for r in store.recent(30):
+                    d = dict(r)
+                    fp = d.get("filepath")
+                    d["rel"] = ""
+                    if fp:
+                        # path relative to DOWNLOAD_DIR so /media and /api/thumb resolve
+                        # subfolder files too (basename alone misses "Sana papkasi/...")
+                        try:
+                            d["rel"] = str(Path(fp).resolve().relative_to(DOWNLOAD_DIR.resolve())).replace("\\", "/")
+                        except (ValueError, OSError):
+                            d["rel"] = ""
+                    rows.append(d)
+                return self._json({"rows": rows})
             finally:
                 store.close()
         if path == "/api/library":

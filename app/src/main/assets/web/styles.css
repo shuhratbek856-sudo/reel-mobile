@@ -321,6 +321,11 @@ h1.h1--sm { font-size: 24px; }
   }
 }
 .btn--danger-ghost { color: var(--danger); border: 1px solid var(--danger); background: var(--danger-muted); }
+/* ghost buttons were never defined -> they rendered as plain text with no press
+   feedback (the "hover yo'q" complaint across many controls). Give them a real,
+   but flatter, pill than --secondary, with a visible touch-press fill. */
+.btn--ghost { color: var(--text); border: 1px solid var(--line); background: var(--surface); }
+.btn--ghost:active:not(:disabled) { background: var(--surface-2); border-color: var(--text-faint); }
 .btn:disabled { color: var(--text-muted); background: var(--panel-soft); border-color: var(--line); box-shadow: none; cursor: not-allowed; }
 .btn .arrow { transition: transform var(--duration-base) var(--ease-out); }
 .btn--cancel { margin-top: 24px; }
@@ -330,6 +335,7 @@ h1.h1--sm { font-size: 24px; }
 @media (hover: hover) and (pointer: fine) {
   .btn--primary:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 14px 32px rgba(20, 20, 30, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.22); }
   .btn--secondary:hover { border-color: var(--text-faint); }
+  .btn--ghost:hover { border-color: var(--text-faint); background: var(--surface-2); }
   .btn--primary:hover .arrow { transform: translate(3px); }
   .q-chip:hover { transform: translateY(-1px); border-color: var(--text-faint); }
   .file-row:hover { background: var(--panel-soft); }
@@ -673,10 +679,10 @@ h1.h1--sm { font-size: 24px; }
 .field-sep { height: 1px; background: var(--line); margin: 8px -14px; }
 .repo-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .repo-input {
-  flex: 1; min-width: 0; height: 42px; padding: 0 12px;
+  flex: 1; min-width: 0; height: 46px; padding: 0 14px;
   border: 1px solid var(--line); border-radius: var(--radius-md);
   background: var(--panel-soft); color: var(--text);
-  font: 13px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: -0.01em;
+  font: 15px/1.2 "Segoe UI", system-ui, sans-serif; letter-spacing: -0.01em;
 }
 .repo-input::placeholder { color: var(--text-faint); }
 .repo-input:focus { outline: none; border-color: var(--text-muted); }
@@ -1220,23 +1226,28 @@ html[data-local="1"] #server-edit { display: none; }
 .dup-tag { font-size: 10px; color: var(--danger); font-weight: 600; margin-left: 6px; }
 
 /* ---------- library tools (v3.1) ---------- */
-.lib-tools { display: flex; align-items: center; gap: 8px; margin: 4px 0 12px; }
+.lib-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 4px 0 12px; }
 .lib-search {
-  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
-  height: 40px; padding: 0 12px; border: 1px solid var(--line);
+  flex: 1 1 100%; min-width: 0; display: flex; align-items: center; gap: 8px;
+  height: 44px; padding: 0 14px; border: 1px solid var(--line);
   border-radius: var(--radius-full); background: var(--panel-soft); color: var(--text-muted);
   transition: border-color var(--duration-base) var(--ease-out);
 }
 .lib-search:focus-within { border-color: var(--text-muted); }
-.lib-search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--text); font: 14px/1 "Segoe UI", system-ui, sans-serif; }
+.lib-search input { flex: 1; min-width: 0; border: 0; background: none; color: var(--text); font: 15px/1 "Segoe UI", system-ui, sans-serif; }
 .lib-search input:focus { outline: none; }
 .lib-search input::placeholder { color: var(--text-faint); }
+/* 7 tool buttons must all fit one row on a 360px phone (was overflowing and
+   clipping the last one at the edge). Search owns its row; the buttons share the
+   next row equally, centred, icon-sized. Sort keeps a little more room for "Sana". */
 .lib-tool-btn {
-  display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px;
+  flex: 1 1 0; min-width: 0; display: flex; align-items: center; justify-content: center;
+  gap: 4px; height: 44px; padding: 0 4px;
   border: 1px solid var(--line); border-radius: var(--radius-full);
   background: var(--panel-soft); color: var(--text-muted); font-size: 13px; font-weight: 600; cursor: pointer;
   transition: color var(--duration-fast) ease, background var(--duration-fast) ease, border-color var(--duration-fast) ease;
 }
+#lib-sort { flex: 1.5 1 0; }
 .lib-tool-btn span { font-variant-numeric: tabular-nums; }
 .lib-tool-btn[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .file-check { display: grid; place-items: center; width: 26px; height: 26px; flex: none; margin-left: 2px; border: 2px solid var(--line); border-radius: 50%; color: var(--on-accent); }
@@ -1559,6 +1570,7 @@ main { will-change: opacity; }
 #frag-chips { margin-top: 8px; }
 .fn-tpl-row { flex-wrap: wrap; }
 .fn-tpl-row .fn-tpl { flex: 1 1 42%; text-align: center; }
+.fn-tpl.is-on { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 #pl-open { width: 100%; justify-content: flex-start; gap: 10px; }
 #pl-open svg:last-child { margin-left: auto; }
 .pl-list .picker-row span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1594,7 +1606,16 @@ main { will-change: opacity; }
 .night-cell input[type="time"] { font-variant-numeric: tabular-nums; }
 .repo-row--stack { flex-direction: column; align-items: stretch; gap: 8px; }
 .repo-row--stack .btn { width: 100%; justify-content: center; }
-.repo-input[type="password"] { letter-spacing: .3em; }
+.lan-addr { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.fn-adv { margin-top: 10px; }
+.fn-adv > summary { list-style: none; cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-muted); padding: 6px 0; }
+.fn-adv > summary::-webkit-details-marker { display: none; }
+.fn-adv > summary::before { content: "＋ "; color: var(--text-faint); }
+.fn-adv[open] > summary::before { content: "－ "; }
+.fn-adv input { margin: 6px 0 8px; }
+.lan-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 12.5px; color: var(--text-muted); }
+.lan-line b { color: var(--text); font-weight: 600; }
+.lan-line code { flex: 1; min-width: 0; padding: 7px 9px; border-radius: 8px; background: var(--panel-soft); border: 1px solid var(--line); color: var(--text); font-family: ui-monospace, "Cascadia Mono", monospace; font-size: 12.5px; overflow-wrap: anywhere; }
 #substyle-sheet select.edit-text, #substyle-sheet .ep-field { margin-bottom: 10px; }
 .brate:active { transform: scale(0.93); }
 .fn-tpl:active { transform: scale(0.96); }

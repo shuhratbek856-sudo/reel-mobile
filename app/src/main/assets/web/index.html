@@ -251,7 +251,10 @@
               </div>
               <small id="engine-detail">Buzilgan saytlarni tuzatish uchun dvigatelni yangilang.</small>
               <div class="field-row"><span class="t">ffmpeg</span><span class="ver-badge" id="ffmpeg-status">—</span></div>
-              <button class="btn btn--secondary btn--mini" id="engine-update" type="button">Dvigatelni yangilash</button>
+              <div class="repo-row">
+                <button class="btn btn--secondary btn--mini" id="engine-update" type="button">Dvigatelni yangilash</button>
+                <button class="btn btn--ghost btn--mini" id="ffmpeg-fix" type="button" hidden>ffmpeg’ni tiklash</button>
+              </div>
             </div>
             <div class="field">
               <div class="field-row"><span class="t">Xato jurnali</span><span class="ver-badge" id="log-count">0</span></div>
@@ -387,15 +390,19 @@
                 <button class="brate" data-frag="16" type="button">16</button>
               </div>
               <small>Ko‘proq fragment — tezroq yuklash, ko‘proq batareya sarfi.</small>
-              <div class="field-row" style="margin-top:8px"><span class="t">Fayl nomi shabloni</span></div>
-              <input class="repo-input" id="fn-template" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="%(title).180B [%(id)s].%(ext)s" aria-label="Fayl nomi shabloni">
+              <div class="field-row" style="margin-top:8px"><span class="t">Fayl nomi</span></div>
+              <small>Tayyor variantni bosing — fayllar shu tarzda nomlanadi.</small>
               <div class="repo-row fn-tpl-row">
                 <button class="btn btn--ghost btn--mini fn-tpl" data-tpl="%(title).180B [%(id)s].%(ext)s" type="button">Oddiy</button>
                 <button class="btn btn--ghost btn--mini fn-tpl" data-tpl="%(extractor)s/%(title).120B [%(id)s].%(ext)s" type="button">Sayt papkasi</button>
                 <button class="btn btn--ghost btn--mini fn-tpl" data-tpl="%(uploader)s/%(title).120B [%(id)s].%(ext)s" type="button">Muallif papkasi</button>
                 <button class="btn btn--ghost btn--mini fn-tpl" data-tpl="%(upload_date)s/%(title).120B [%(id)s].%(ext)s" type="button">Sana papkasi</button>
               </div>
-              <small>Maydonlar: %(title)s · %(id)s · %(ext)s · %(uploader)s · %(extractor)s · %(upload_date)s. Bo‘sh = standart.</small>
+              <details class="fn-adv">
+                <summary>O‘zgartirish (kengaytirilgan)</summary>
+                <input class="repo-input" id="fn-template" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Bo‘sh = standart" aria-label="Fayl nomi shabloni">
+                <small>Maydonlar: %(title)s · %(id)s · %(ext)s · %(uploader)s · %(extractor)s · %(upload_date)s. Bo‘sh qoldirsangiz standart nom ishlatiladi.</small>
+              </details>
             </div>
             <div class="field">
               <div class="field-row"><span class="t">PIN qulf</span></div>
@@ -432,11 +439,11 @@
             </div>
             <div class="field">
               <div class="field-row field-toggle">
-                <span class="t">LAN tarqatish (TV/brauzer)</span>
+                <span class="t">LAN tarqatish</span>
                 <button class="switch" id="sw-lan" role="switch" aria-checked="false" type="button" aria-label="LAN tarqatish"><i></i></button>
               </div>
-              <small id="lan-addr" hidden></small>
-              <small>Yoniq bo‘lsa uy Wi-Fi’sidagi qurilmalar kutubxonani faqat ko‘ra oladi (o‘chirish/yuklash yopiq). Fayl tashlash sahifasi: <b>/lan-upload.html</b></small>
+              <small>Yoqilsa, uy Wi-Fi’idagi boshqa qurilmalar (telefon, planshet, TV brauzeri) ushbu manzilga kirib kutubxonangizni ko‘radi. Faqat ko‘rish — yuklash va o‘chirish o‘chib qoladi.</small>
+              <div class="lan-addr" id="lan-addr" hidden></div>
             </div>
             <div class="field" id="engine-field">
               <div class="field-row"><span class="t">Dvigatel (yt-dlp)</span></div>

@@ -1929,9 +1929,10 @@ async function loadHistory() {
       div.className = "hist-row";
       const ok = row.status === "ok";
       const fn = row.filepath ? String(row.filepath).split(/[\\/]/).pop() : "";
+      const rel = row.rel || fn;  // DOWNLOAD_DIR-relative so subfolder files resolve
       const name = fn || (row.title || row.url || "?");
-      const thumb = fn
-        ? `<img class="hist-thumb" src="/api/thumb?file=${encodeURIComponent(fn)}" alt="" loading="lazy" onerror="this.className='hist-thumb hist-thumb--ph'">`
+      const thumb = rel
+        ? `<img class="hist-thumb" src="/api/thumb?file=${encodeURIComponent(rel)}" alt="" loading="lazy" onerror="this.className='hist-thumb hist-thumb--ph'">`
         : `<span class="hist-thumb hist-thumb--ph" aria-hidden="true"></span>`;
       div.innerHTML = `${thumb}<div class="hist-meta"><b>${esc(name)}</b><small>${esc(row.status || "")} · ${esc(row.preset || "")}</small></div>`;
       if (!ok && row.url) {
@@ -1950,7 +1951,7 @@ async function loadHistory() {
         b.type = "button"; b.className = "btn btn--secondary btn--mini hist-open"; b.textContent = "Ochish";
         b.addEventListener("click", () => {
           closeSheetEl($("history-sheet"));
-          openPlayer("/media/" + encodeURIComponent(fn), fn, /\.(mp3|m4a|aac|flac|ogg|opus|wav)$/i.test(fn));
+          openPlayer("/media/" + encodeURIComponent(rel), fn, /\.(mp3|m4a|aac|flac|ogg|opus|wav)$/i.test(fn));
         });
         div.appendChild(b);
       }
@@ -3643,6 +3644,8 @@ async function loadEngineInfo() {
       $("ffmpeg-status").textContent = f.available ? "OK" : "yo'q";
       $("ffmpeg-status").style.color = f.available ? "var(--success)" : "var(--danger)";
     }
+    const fix = $("ffmpeg-fix");
+    if (fix) fix.hidden = !!f.available;
     if (!f.available && $("engine-detail")) {
       const why = f.exception || f.stderr || ("returncode " + f.returncode);
       $("engine-detail").textContent = "ffmpeg ishlamayapti: " + String(why).slice(0, 160)
@@ -3650,6 +3653,17 @@ async function loadEngineInfo() {
     }
   } catch { /* ignore */ }
 }
+if ($("ffmpeg-fix")) $("ffmpeg-fix").addEventListener("click", () => {
+  const b = $("ffmpeg-fix"); b.disabled = true; b.textContent = "Tiklanmoqda…";
+  try { if (window.ReelBridge && ReelBridge.reextractLibs) ReelBridge.reextractLibs(); }
+  catch { b.disabled = false; b.textContent = "ffmpeg’ni tiklash"; }
+});
+window.__ffmpegReextract = function (ok) {
+  const b = $("ffmpeg-fix");
+  if (b) { b.disabled = false; b.textContent = "ffmpeg’ni tiklash"; }
+  toast(ok ? "✓ Kutubxonalar tiklandi" : "✕ Tiklab bo'lmadi — qayta urinib ko'ring");
+  loadEngineInfo();
+};
 if ($("engine-update-2")) $("engine-update-2").addEventListener("click", async () => {
   const b = $("engine-update-2"); b.disabled = true;
   toast("↓ Dvigatel yangilanmoqda…");
@@ -3877,12 +3891,18 @@ if ($("frag-chips")) {
 }
 if ($("fn-template")) {
   $("fn-template").value = store.get("rm.fnTemplate") || "";
-  $("fn-template").addEventListener("input", (e) => store.set("rm.fnTemplate", e.target.value.trim()));
+  const markFnTpl = () => {
+    const v = ($("fn-template").value || "").trim();
+    document.querySelectorAll(".fn-tpl").forEach((b) => b.classList.toggle("is-on", b.dataset.tpl === v));
+  };
+  $("fn-template").addEventListener("input", (e) => { store.set("rm.fnTemplate", e.target.value.trim()); markFnTpl(); });
   document.querySelectorAll(".fn-tpl").forEach((b) => b.addEventListener("click", () => {
     $("fn-template").value = b.dataset.tpl;
     store.set("rm.fnTemplate", b.dataset.tpl);
+    markFnTpl();
     toast("● Shablon saqlandi");
   }));
+  markFnTpl();
 }
 
 function paintIgProfile() {
@@ -4421,7 +4441,12 @@ function paintLanAddr() {
   let addr = "";
   try { if (window.ReelBridge && ReelBridge.lanAddress) addr = ReelBridge.lanAddress(); } catch {}
   el.hidden = false;
-  el.textContent = addr ? `Manzil: ${addr} · Fayl yuborish: ${addr}/lan-upload.html` : "LAN yoqildi";
+  if (addr) {
+    el.innerHTML = `<span class="lan-line"><b>Ko‘rish:</b><code>${esc(addr)}</code></span>`
+      + `<span class="lan-line"><b>Fayl yuborish:</b><code>${esc(addr)}/lan-upload.html</code></span>`;
+  } else {
+    el.textContent = "LAN yoqildi — manzil topilmadi. Telefon Wi-Fi’ga ulangan bo‘lsin.";
+  }
 }
 paintLanAddr();
 
