@@ -192,3 +192,32 @@ $env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-21.0.13.9-hotspot'
 - Verified: assembleArm64Release PASS, `node --check` PASS, python ast.parse PASS,
   aapt badging 4.46.0/20080, manifest contains tile/widget/receiver, release digest matches.
   Still NOT device-tested.
+
+## v4.46.1 (4ef2f6b) — story session-loss fix, post-update freeze window, design polish
+
+- **Root cause of "login qilganman, baribir sessiya yo'q"**: `BrowserActivity.exportCookies`
+  preserved existing cookie lines but skipped every line starting with `#` — including
+  `#HttpOnly_` data lines, which is exactly where the IG `sessionid` lives (IgLoginActivity
+  writes it HttpOnly-marked). Any in-app-browser cookie export silently destroyed the IG
+  session (file existed → UI showed logged-in, `_ig_has_session` false). Fixed: keep
+  `#HttpOnly_` lines, drop only real header comments. Server parser also gained a
+  last-two-fields fallback; `/api/auth` now returns `profile` + `diag{exists,bytes}`;
+  stories gate error now distinguishes "fayl yo'q" vs "faylda sessiya yo'q".
+- **Post-update 1–2s freeze** (home painted, taps dead, then everything worked): the window
+  where the previous version's SW still controlled the first load and served a stale/mixed
+  bundle until the sequenced purge reload landed. Fix: static serving extracted to
+  `serveStaticRequest()` and ALSO installed as `ServiceWorkerClient`
+  (`installServiceWorkerClient()` in onCreate), so SW fetches for static assets are served
+  fresh from disk/cache regardless of registration state. Clipboard pre-wake deferred
+  1200ms off the boot path (`setTimeout(maybeWakeClipboard, 1200)`; visibility-triggered
+  wake unchanged).
+- **Design polish of all v4.46 additions** (user: fragments pushed to the edge, many
+  controls without hover): fragments chips moved out of the space-between field-row into
+  their own left-aligned `.frag-row` (`.brate` flex overridden to auto-width); IG profile
+  segmented control now `.seg-full`; hover (fine-pointer media) + `:active` press states
+  added for `.brate`, `.fn-tpl`, `.seg button`, hist buttons, `#lib-grid`, `.file-fav`,
+  `#combo-start`, `#pl-open`, `.pl-list .picker-row`.
+- Verified: assembleArm64Release PASS, node --check PASS, python ast.parse PASS,
+  release digest matches. Still NOT device-tested: user to confirm story download after
+  re-login (existing wiped sessions need one fresh "Kirish" — the destroyed sessionid
+  cannot be recovered) and post-update entry smoothness.
