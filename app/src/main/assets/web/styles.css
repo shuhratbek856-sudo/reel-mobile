@@ -745,6 +745,11 @@ html.low-power .tab-ind,
 html.low-power .seg-ind { will-change: auto; }
 html.low-power .file-list .file-row { animation: none; }
 html.low-power .view.on { animation: none; }
+/* A05s: the grid overlay star/delete plates used a box-shadow that costs a blur
+   pass per row; a solid surface is legible enough. Also kill the toggle morph. */
+html.low-power .file-list.grid .file-del,
+html.low-power .file-list.grid .file-fav { box-shadow: none; }
+html.low-power .file-list--anim .file-row { animation: none; }
 /* Cold-start guard: the animated background stays off until the first real frame
    has painted (app.js removes this class), so it can never delay the launch paint. */
 html.bg-off .bg-motion { display: none !important; }
@@ -789,6 +794,24 @@ html.bg-off .bg-motion { display: none !important; }
   animation: slide-up var(--duration-base) var(--ease-out) both;
 }
 .toast[hidden] { display: none; }
+
+/* B2 undo-delete bar: a compact actionable line, flat (no blur), above the tab bar */
+.undo-bar {
+  position: fixed; z-index: 10; left: 50%; bottom: calc(var(--tab-h) + var(--sab) + 18px);
+  transform: translateX(-50%);
+  display: flex; align-items: center; gap: 12px;
+  max-width: min(94vw, 460px);
+  padding: 10px 12px 10px 16px; border: 1px solid var(--line); border-radius: var(--radius-md);
+  background: var(--chip); color: var(--on-chip); font-size: 13px; line-height: 1.4;
+  animation: slide-up var(--duration-base) var(--ease-out) both;
+}
+.undo-bar span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.undo-bar button {
+  flex: none; padding: 6px 14px; border: 0; border-radius: var(--radius-full);
+  background: var(--accent); color: var(--on-accent); font-size: 13px; font-weight: 700; cursor: pointer;
+}
+.undo-bar button:active { transform: scale(0.95); }
+@media (hover: hover) and (pointer: fine) { .undo-bar button:hover { filter: brightness(1.06); } }
 
 /* auto-update card — one tap picks up a new build, never during a download.
    It names WHAT changed and WHICH version, because "Yangi versiya tayyor" alone
@@ -1272,6 +1295,36 @@ html[data-local="1"] #server-edit { display: none; }
 .clip-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .clip-chip svg { flex: none; color: var(--text); }
 .clip-chip:active { color: var(--text); border-color: var(--text-muted); }
+
+/* B1: continue-watching row (home) */
+.cont-row { margin-top: 16px; }
+.cont-row[hidden] { display: none; }
+.cont-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.cont-head span { font-size: 12.5px; font-weight: 700; color: var(--text-muted); letter-spacing: 0.02em; }
+.cont-clear { border: 0; background: none; color: var(--text-faint); font-size: 12px; font-weight: 600; cursor: pointer; padding: 4px 6px; border-radius: var(--radius-sm); }
+.cont-clear:active { color: var(--text); }
+.cont-list { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
+.cont-item { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-width: 148px; max-width: 200px; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel-soft); color: var(--text); cursor: pointer; transition: transform var(--duration-fast) var(--ease-out); }
+.cont-item:active { transform: scale(0.97); }
+.cont-ic { flex: none; width: 26px; height: 26px; display: grid; place-items: center; border-radius: 50%; background: var(--accent-muted); color: var(--accent); }
+.cont-name { flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.cont-pos { flex: none; font-size: 11px; font-weight: 700; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+@media (hover: hover) and (pointer: fine) { .cont-item:hover { border-color: var(--text-muted); } }
+
+/* B9: voice input buttons */
+.voice-btn { flex: none; width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--panel-soft); color: var(--text-muted); cursor: pointer; transition: color var(--duration-fast) ease, background var(--duration-fast) ease, transform var(--duration-fast) var(--ease-out); }
+.voice-btn:active { transform: scale(0.9); color: var(--text); }
+.voice-btn.rec { color: var(--accent); background: var(--accent-muted); }
+@media (hover: hover) and (pointer: fine) { .voice-btn:hover { color: var(--text); } }
+
+/* B8: one-hand mode — sizes only (no color/layout change). */
+html.one-hand { font-size: 17px; }
+html.one-hand .tab, html.one-hand .tabs { --tab-h: 84px; }
+html.one-hand .file-name { font-size: 15px; }
+html.one-hand .cont-item { min-width: 168px; }
+html.one-hand .brate { min-height: 50px; font-size: 14.5px; }
+html.one-hand .btn { min-height: 50px; }
+
 
 /* ================= v4.0 animation system ================= */
 .pressable { position: relative; isolation: isolate; }

@@ -22,6 +22,7 @@ import ipaddress
 import json
 import mimetypes
 import os
+import queue
 import re
 import shutil
 import socket
@@ -101,6 +102,9 @@ JOB_RETENTION_SECONDS = 30 * 60
 # media ops at once, so the device keeps its UI responsive instead of freezing.
 FF_THREADS = os.environ.get("REEL_MOBILE_FFMPEG_THREADS", "2").strip() or "2"
 FF_LOCK = threading.Semaphore(1)
+# Scrub preview: only one frame grab at a time (rapid seeks drop the stale ones),
+# and it must share FF_LOCK so it never runs parallel ffmpeg with a merge/poster.
+PREVIEW_LOCK = threading.Lock()
 FF_TIMEOUT = int(os.environ.get("REEL_MOBILE_FFMPEG_TIMEOUT", "300"))
 # A reverse/boomerang buffers every frame in RAM -> on a phone a long clip OOMs
 # and the whole app is killed. Guard by source duration.
@@ -592,6 +596,7 @@ def ydl_opts_for(job: "Job") -> dict:
 
 
 def _run_download(job: Job) -> None:
+    global _active_jobs
     partials = DOWNLOAD_DIR / ".partials" / job.id
     if job.cancel_event.is_set():
         job.status = "cancelled"; job.error = "Bekor qilindi"; return
@@ -613,6 +618,8 @@ def _run_download(job: Job) -> None:
     if job.cancel_event.is_set():
         same_url.release(); ACTIVE.release()
         job.status = "cancelled"; job.error = "Bekor qilindi"; return
+    with _ACTIVE_JOBS_LOCK:
+        _active_jobs += 1
     try:
         # Per-job temp dir: videodl's shared .partials cleanup would otherwise
         # delete in-flight fragments of other concurrent jobs on any error.
@@ -645,11 +652,9 @@ def _run_download(job: Job) -> None:
             job.percent = 100.0
             if job.opts.get("loudnorm") and job.filepath:
                 _apply_loudnorm(job)
-            # Off the critical path: warming the poster must NEVER hold the
-            # ACTIVE/same_url semaphore (that froze the engine on low-RAM phones).
-            if job.filepath:
-                threading.Thread(target=_pregen_poster, args=(job.filepath,),
-                                 daemon=True).start()
+            # Enqueue (non-blocking) poster warming for the worker; never holds the
+            # ACTIVE/same_url semaphore — that froze the engine on low-RAM phones.
+            _pregen_poster(job.filepath)
         else:
             job.status = "error"
             job.error = result.error or "noma'lum xatolik"
@@ -670,6 +675,8 @@ def _run_download(job: Job) -> None:
         if not job.cancel_event.is_set():
             _log(f"job {job.id} error url={job.url!r} preset={job.preset}: {exc}")
     finally:
+        with _ACTIVE_JOBS_LOCK:
+            _active_jobs -= 1
         same_url.release()
         ACTIVE.release()
         shutil.rmtree(partials, ignore_errors=True)
@@ -1935,6 +1942,105 @@ def convert_media(file: str, op: str, p: dict) -> dict:
 
 THUMB_DIR = DATA / "thumbs"
 
+# --- thumbnail pipeline: one background worker, never blocks a request thread ---
+# On a 4 GB phone (A05s) a synchronous ffmpeg poster grab during library open froze
+# the UI: dozens of /api/thumb requests queued on FF_LOCK. Instead /api/thumb returns
+# a light placeholder instantly and this worker fills the cache when the engine is idle.
+_THUMB_Q: "queue.Queue[str]" = queue.Queue(maxsize=256)
+_THUMB_LOCK = threading.Lock()
+_THUMB_QUEUED: set[str] = set()          # dedupe pending work by cache key
+_THUMB_NEG: dict[str, float] = {}        # cache key -> retry-after epoch (failed gen)
+_THUMB_NEG_TTL = 300                     # 5 min: don't re-fail on every scroll
+_active_jobs = 0                         # downloads currently holding an ACTIVE slot
+_ACTIVE_JOBS_LOCK = threading.Lock()
+_THUMB_PLACEHOLDER = (
+    b'<svg xmlns="http://www.w3.org/2000/svg" width="240" height="135">'
+    b'<rect width="100%" height="100%" fill="#1c1c1e"/></svg>'
+)
+
+
+def _thumb_key(src: Path) -> str:
+    try:
+        return hashlib.md5(f"{src.name}|{int(src.stat().st_mtime)}|{src.stat().st_size}".encode()).hexdigest()
+    except OSError:
+        return hashlib.md5(src.name.encode()).hexdigest()
+
+
+def _thumb_cached(key: str) -> bool:
+    c = THUMB_DIR / (key + ".jpg")
+    try:
+        return c.is_file() and c.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _thumb_neg_active(key: str) -> bool:
+    exp = _THUMB_NEG.get(key)
+    if exp is None:
+        return False
+    if time.time() > exp:
+        _THUMB_NEG.pop(key, None)
+        return False
+    return True
+
+
+def queue_thumb(name: str) -> None:
+    """Best-effort: enqueue poster generation for a DOWNLOAD_DIR-relative file.
+    No-op if it is an image (served directly), audio (no poster), already cached,
+    freshly failed, or already queued. Cheap and non-blocking."""
+    src = resolve_media(name)
+    if src is None:
+        return
+    ext = src.suffix[1:].lower()
+    if ext in IMAGE_EXTENSIONS and ext != "gif":
+        return
+    if ext not in MEDIA_EXTENSIONS and ext != "gif":
+        return
+    key = _thumb_key(src)
+    if _thumb_cached(key) or _thumb_neg_active(key):
+        return
+    with _THUMB_LOCK:
+        if key in _THUMB_QUEUED:
+            return
+        _THUMB_QUEUED.add(key)
+    try:
+        _THUMB_Q.put_nowait(name)
+    except queue.Full:
+        with _THUMB_LOCK:
+            _THUMB_QUEUED.discard(key)
+
+
+def _thumb_worker_loop() -> None:
+    while True:
+        name = _THUMB_Q.get()
+        try:
+            src = resolve_media(name)
+            if src is None:
+                continue
+            key = _thumb_key(src)
+            with _THUMB_LOCK:
+                _THUMB_QUEUED.discard(key)
+            if _thumb_cached(key) or _thumb_neg_active(key):
+                continue
+            # Posters are optional: never compete with an active download or a
+            # busy ffmpeg. The next /api/thumb view re-enqueues it.
+            with _ACTIVE_JOBS_LOCK:
+                busy = _active_jobs > 0
+            if busy:
+                continue
+            if not FF_LOCK.acquire(blocking=False):
+                continue
+            FF_LOCK.release()
+            if thumb_bytes(name, timeout=12) is None:
+                _THUMB_NEG[key] = time.time() + _THUMB_NEG_TTL
+        except Exception:  # noqa: BLE001 - worker must never die
+            pass
+        finally:
+            _THUMB_Q.task_done()
+
+
+threading.Thread(target=_thumb_worker_loop, name="reel-thumb-worker", daemon=True).start()
+
 
 def thumb_bytes(name: str, timeout: int = 30) -> tuple[bytes, str] | None:
     """A small poster image for a library file (video -> first frame via ffmpeg,
@@ -1959,16 +2065,20 @@ def thumb_bytes(name: str, timeout: int = 30) -> tuple[bytes, str] | None:
     except OSError:
         return None
     THUMB_DIR.mkdir(parents=True, exist_ok=True)
-    key = hashlib.md5(f"{src.name}|{mtime}|{size}".encode()).hexdigest()
+    key = _thumb_key(src)
     cache = THUMB_DIR / (key + ".jpg")
     if cache.is_file() and cache.stat().st_size > 0:
         try:
             return cache.read_bytes(), "image/jpeg"
         except OSError:
             pass
+    if _thumb_neg_active(key):
+        return None  # recently failed; don't retry every scroll
     if not ffmpeg_available():
         return None  # cannot extract a frame without ffmpeg
-    tmp = THUMB_DIR / (key + ".part.jpg")
+    # Unique temp name so the background pregen and an on-demand /api/thumb never
+    # write the same ".part.jpg" and corrupt each other's output.
+    tmp = THUMB_DIR / (key + "." + uuid.uuid4().hex + ".part.jpg")
     # GIFs are often only a few frames; seeking to 1s can land past the end and
     # yield nothing. Take the first frame for gifs, a 1s-in frame for videos.
     seek = [] if ext == "gif" else ["-ss", "1"]
@@ -1979,6 +2089,7 @@ def thumb_bytes(name: str, timeout: int = 30) -> tuple[bytes, str] | None:
             tmp.unlink()
         except OSError:
             pass
+        _THUMB_NEG[key] = time.time() + _THUMB_NEG_TTL
         return None
     try:
         tmp.replace(cache)
@@ -1988,10 +2099,10 @@ def thumb_bytes(name: str, timeout: int = 30) -> tuple[bytes, str] | None:
 
 
 def _pregen_poster(filepath: str) -> None:
-    """Warm the poster cache right after a download finishes, while ffmpeg is
-    definitely available. The engine is fully deferred on cold start, so a later
-    history/library view would otherwise find ffmpeg cold and show no thumbnail.
-    Best-effort: never raises, never blocks the caller beyond one frame grab."""
+    """Queue a poster for a freshly finished download. Non-blocking: it just adds
+    the file to the single thumbnail worker's queue (skipped if cached/failed/busy).
+    The engine is deferred on cold start, so warming now means the library shows a
+    thumbnail without ever making a request thread wait on ffmpeg."""
     try:
         if not filepath:
             return
@@ -2001,7 +2112,7 @@ def _pregen_poster(filepath: str) -> None:
         if p.suffix[1:].lower() not in (MEDIA_EXTENSIONS | {"gif"}):
             return  # audio has no poster
         rel = str(p.resolve().relative_to(DOWNLOAD_DIR.resolve())).replace("\\", "/")
-        thumb_bytes(rel, timeout=12)
+        queue_thumb(rel)
     except Exception:  # noqa: BLE001 - pre-warm is strictly optional
         pass
 
@@ -3231,6 +3342,37 @@ class Handler(BaseHTTPRequestHandler):
                 except OSError:
                     shutil.move(str(target), str(dest))  # cross-device fallback
                 return self._json({"ok": True, "trashed": dest.name})
+            if path == "/api/trash/restore":
+                # Undo a delete: move a file back out of a .trash folder. Only the
+                # two known trash roots are searched; the name is a bare basename so
+                # there is no traversal. Name collision -> "_restored" suffix.
+                trashed = str(body.get("trashed", "")).strip()
+                if not trashed:
+                    return self._json({"ok": False, "error": "nom yo'q"})
+                safe = trashed.replace("/", "").replace("\\", "").replace("\x00", "")
+                src = None
+                for base in (DOWNLOAD_DIR / ".trash", DATA / ".trash"):
+                    cand = base / safe
+                    if cand.is_file():
+                        src = cand
+                        break
+                if src is None:
+                    return self._json({"ok": False, "error": "korzinkada topilmadi"}, 404)
+                orig = str(body.get("name", "")).strip()
+                nm = safe.split("__", 1)[1] if "__" in safe else (orig or safe)
+                nm = nm.replace("/", "").replace("\\", "").replace("\x00", "").strip() or safe
+                dest = DOWNLOAD_DIR / nm
+                if dest.exists():
+                    stem, suf = Path(nm).stem, Path(nm).suffix
+                    i = 1
+                    while dest.exists():
+                        dest = DOWNLOAD_DIR / f"{stem}_restored{i}{suf}"
+                        i += 1
+                try:
+                    src.replace(dest)
+                except OSError:
+                    shutil.move(str(src), str(dest))
+                return self._json({"ok": True, "file": dest.name})
             if path == "/api/cancel":
                 with JOBS_LOCK:
                     job = JOBS.get(str(body.get("jobId", "")))
@@ -3432,16 +3574,24 @@ class Handler(BaseHTTPRequestHandler):
                 tsec = max(0.0, float(qs.get("t", ["0"])[0] or 0))
             except ValueError:
                 tsec = 0.0
-            try:
-                cp = subprocess.run(
-                    [ffmpeg_bin(), "-hide_banner", "-loglevel", "error",
-                     "-threads", FF_THREADS, "-ss", f"{tsec:.2f}", "-i", str(target),
-                     "-frames:v", "1", "-vf", "scale=320:-1",
-                     "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
-                    capture_output=True, timeout=25)
-                body = cp.stdout or b""
-            except Exception:  # noqa: BLE001
-                body = b""
+            body = b""
+            # Single-flight: if a scrub frame is already in flight, this one is
+            # already stale (the user kept dragging) - drop it instead of piling
+            # up parallel ffmpeg processes that eat the A05s CPU.
+            if PREVIEW_LOCK.acquire(blocking=False):
+                try:
+                    with FF_LOCK:
+                        cp = subprocess.run(
+                            [ffmpeg_bin(), "-hide_banner", "-loglevel", "error",
+                             "-threads", FF_THREADS, "-ss", f"{tsec:.2f}", "-i", str(target),
+                             "-frames:v", "1", "-vf", "scale=320:-1",
+                             "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+                            capture_output=True, timeout=8, **_ff_popen_kwargs())
+                    body = cp.stdout or b""
+                except Exception:  # noqa: BLE001
+                    body = b""
+                finally:
+                    PREVIEW_LOCK.release()
             if not body:
                 self.send_response(404)
                 self.end_headers()
@@ -3477,15 +3627,55 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"hosts": sorted(supported_hosts())})
         if path == "/api/thumb":
             name = parse_qs(urlsplit(self.path).query).get("file", [""])[0]
-            res = thumb_bytes(name)
-            if not res:
+            src = resolve_media(name)
+            if src is None:
                 self.send_response(404)
                 self.end_headers()
                 return
-            body, ctype = res
+            ext = src.suffix[1:].lower()
+            # Images serve directly (cheap, no ffmpeg).
+            if ext in IMAGE_EXTENSIONS and ext != "gif":
+                try:
+                    body = src.read_bytes()
+                except OSError:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                ctype = mimetypes.guess_type(src.name)[0] or "image/jpeg"
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "public, max-age=3600")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if ext not in MEDIA_EXTENSIONS and ext != "gif":
+                self.send_response(404)  # audio: no poster
+                self.end_headers()
+                return
+            key = _thumb_key(src)
+            cache = THUMB_DIR / (key + ".jpg")
+            if cache.is_file() and cache.stat().st_size > 0:
+                try:
+                    body = cache.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "image/jpeg")
+                    self.send_header("Cache-Control", "public, max-age=3600")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                except OSError:
+                    pass
+            # Not ready yet: return a light placeholder instantly and fill the cache
+            # in the background worker. The next view gets the real poster. Never
+            # blocks this request thread on ffmpeg.
+            if not _thumb_neg_active(key):
+                queue_thumb(name)
+            body = _THUMB_PLACEHOLDER
             self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Cache-Control", "public, max-age=3600")
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)

@@ -69,6 +69,7 @@
           <form class="link-form" id="link-form" novalidate autocomplete="off">
             <svg class="link-symbol" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M10 14a4.5 4.5 0 0 0 6.8.7l3-3.2a4.5 4.5 0 0 0-6.4-6.4l-1.6 1.6"/><path d="M14 10a4.5 4.5 0 0 0-6.8-.7l-3 3.2a4.5 4.5 0 0 0 6.4 6.4l1.6-1.6"/></svg>
             <input id="url" type="url" inputmode="url" enterkeyhint="go" placeholder="Havolani shu yerga qo'ying…" aria-label="Havola" />
+            <button class="voice-btn" id="home-voice" type="button" aria-label="Ovoz bilan kiritish"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3Z"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3"/></svg></button>
             <button class="btn btn--primary" id="analyze" type="submit">Yuklash<span class="arrow" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></span></button>
           </form>
           <div class="search-src" id="search-src" hidden>
@@ -99,6 +100,10 @@
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M9 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3"/></svg>
             <span id="clip-text">Buferdagi havola</span>
           </button>
+          <section class="cont-row" id="cont-row" hidden aria-label="Davom etish">
+            <div class="cont-head"><span>Davom etish</span><button class="cont-clear" id="cont-clear" type="button">Tozalash</button></div>
+            <div class="cont-list" id="cont-list"></div>
+          </section>
         </section>
 
         <!-- VIDEO / QUALITY -->
@@ -198,6 +203,7 @@
             <div class="lib-search">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4-4"/></svg>
               <input id="lib-query" type="text" inputmode="search" enterkeyhint="search" placeholder="Qidirish" aria-label="Kutubxonada qidirish" />
+              <button class="voice-btn" id="lib-voice" type="button" aria-label="Ovoz bilan qidirish"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3Z"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3"/></svg></button>
             </div>
             <button class="lib-tool-btn" id="lib-sort" type="button" aria-label="Saralash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M6 12h12M10 18h4"/></svg><span id="lib-sort-label">Sana</span></button>
             <button class="lib-tool-btn" id="lib-select" type="button" aria-pressed="false" aria-label="Ko'p tanlash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></button>
@@ -377,6 +383,11 @@
                 <span class="t">Tungi yuklash</span>
                 <button class="switch" id="sw-night" role="switch" aria-checked="false" type="button" aria-label="Tungi yuklash"><i></i></button>
               </div>
+              <div class="field-row field-toggle">
+                <span class="t">Bir qo‘l rejimi</span>
+                <button class="switch" id="sw-onehand" role="switch" aria-checked="false" type="button" aria-label="Bir qo‘l rejimi"><i></i></button>
+              </div>
+              <small>Tablar va qatorlar balandligi, shrift kattalashadi (faqqat o‘lcham).</small>
               <small>Yoniq bo‘lsa, yuklashlar faqat shu vaqt oralig‘ida boshlanadi (navbatda turadi).</small>
               <div class="night-row">
                 <label class="night-cell"><span>Dan</span><input id="night-start" class="repo-input" type="time" value="02:00" aria-label="Tungi boshlanish"></label>
@@ -802,6 +813,10 @@
             <button class="pmenu-item" id="pm-fav" role="menuitem" type="button" aria-pressed="false">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.8 1-5.8L3.5 9.8l5.9-.9Z"/></svg>
               <span>Sevimlilarga qo‘shish</span>
+            </button>
+            <button class="pmenu-item" id="pm-next" role="menuitem" type="button" aria-pressed="false">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M4 12h10M4 18h6"/><path d="M16 8l5 4-5 4z"/></svg>
+              <span id="pm-next-label">Ketma-ket ijro: o‘chiq</span>
             </button>
             <button class="pmenu-item" id="pm-sleep" role="menuitem" type="button">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.6 6.6 0 0 0 9.8 9.8Z"/></svg>

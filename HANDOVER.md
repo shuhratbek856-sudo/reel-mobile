@@ -402,3 +402,76 @@ Verified: node --check PASS, python ast.parse PASS, assembleArm64Release PASS.
 Still NOT device-tested and NOT released (QwenWork: design pass + bump + release).
 User action required: ONE fresh IG login after updating (old sessions were
 destroyed by the pre-4.46.1 export bug and cannot be recovered).
+
+## v4.48.0 (20090) — remaining freeze fixes + 10 comfort features
+
+### A) Freeze fixes
+1. Poster prewarm: was a per-download daemon thread all piling on FF_LOCK. Now a
+   SINGLE background worker (`_thumb_worker_loop` + `_THUMB_Q` queue). Skips if the
+   file is cached, freshly failed (negative cache), a download is active
+   (`_active_jobs > 0`) or FF_LOCK is busy. `thumb_bytes` uses a unique `.part`
+   name (uuid) so pregen and on-demand /api/thumb never collide. `_pregen_poster`
+   now only enqueues (`queue_thumb`) — never blocks the completion path or the
+   ACTIVE/same_url semaphore.
+2. /api/thumb is non-blocking: images serve directly; a cached poster serves;
+   otherwise returns a light inline SVG placeholder (<50ms) and enqueues background
+   generation. Failed gens get a 5-min negative cache (`_THUMB_NEG`, key=md5(name|
+   mtime|size)). Frontend `refreshThumbs()` re-requests thumbs once after 1800ms so
+   the real poster appears without scrolling.
+3. Seek previewframe: was raw subprocess.run bypassing FF_LOCK. Now wrapped in
+   `PREVIEW_LOCK` (single-flight; extra seeks drop) + `FF_LOCK`, timeout 25s→8s,
+   JS debounce 220→300ms with a `_seekSeq` token so stale frames don't paint.
+4. paintFiles: was up to 500 rows × ~9 listeners + 500 innerHTML. Now CHUNKED
+   render (first 60 rows, rest via IntersectionObserver sentinel, rootMargin 600px)
+   and ONE delegated click/touch listener set per list (`ensureFileDelegation`,
+   data-action attributes). Search/sort/select/grid/play/fav/delete behavior
+   preserved; `state._shown`/`state._fileMap`/`state._shownFiles` feed handlers.
+5. low-power: grid overlay star/delete box-shadow and the toggle morph animation
+   are disabled (solid surface only).
+6. Boot tail deferred: `flushNetQueue`/`trashAutoPrune`/`watchedAutoDelete` moved
+   to requestIdleCallback (fallback setTimeout 1500ms); MainActivity
+   `scanWatchFolderNow()` in onCreate deferred 2000ms (still no-ops without a folder).
+
+### B) Comfort features
+1. Continue-watching row (`#cont-row`/`#cont-list`) on home from `rm.pos`+
+   `rm.playtimes`; tap resumes via existing savedPos path. `#cont-clear` wipes pos.
+2. Undo delete: `POST /api/trash/restore {trashed,name}` (basename-only, searched in
+   DOWNLOAD_DIR/.trash + DATA/.trash, collision→_restored). `offerUndoDelete()` shows
+   a 10s `.undo-bar` with a Qaytarish button. `/api/delete` already returns `trashed`.
+3. Play-next: `#pm-next` toggle (rm.playnext) arms `state.playQueue` from
+   `state._shown` anchored at the current file; existing ended-handler advances.
+4. Hold-to-2x (250ms engage, cancels the 520ms long-press menu, restores prior rate
+   on release) + hardware volume keys seek ±5s when player open (Java onKeyDown →
+   `window.__volKey`), system volume when closed.
+5. Clipboard chip already existed (kept).
+6. Back → PiP: Java onBackPressed, when playerOpen && videoPlaying && pip_back pref
+   (default on) && API26 → `window.__playerToPip` + tryEnterPip(); user lands on library.
+7. Scroll restore per tab/library-kind (`_scrollMemo`, saveScroll/restoreScroll in
+   goTab/pickKind/loadLibrary).
+8. One-hand mode: `sw-onehand` (rm.onehand) toggles `html.one-hand` (sizes only).
+9. Voice search: `#home-voice`/`#lib-voice` → Java `recognizeSpeech(target)`
+   (ACTION_RECOGNIZE_SPEECH, uz-UZ pref) → `window.__voiceResult(text,target)`;
+   missing recognizer → `__voiceError` toast.
+10. Per-file speed (`rm.speeds`, restored in openPlayer) + auto-landscape for
+    clearly-widescreen video on metadata; portrait restored on close.
+
+### Verified (this environment)
+- node --check app.js PASS; python ast.parse PASS (server.py, mobile_entry.py,
+  videodl/engine.py, videodl/models.py); assembleArm64Release PASS;
+  aapt badging = 4.48.0 / 20090; release asset digest == local sha256
+  (64a7cb34…); GitHub `/releases/latest` = v4.48.0, draft=false.
+- NOT device-tested (no A05s here). Manual check list: cold entry spinnersizeless;
+  large library open/scroll no freeze; scrub fast + single ffmpeg; download done →
+  library thumbs fill without freeze; Undo restore; Continue row; play-next;
+  hold-2x doesn't break long-press menu; volume keys seek in player / system vol
+  closed; back→PiP; clipboard chip; scroll restore; voice missing → graceful.
+- Regressions guarded: prewarm non-blocking (A1), grid anim ≤60-row gate kept.
+
+### Notes for next agent
+- Do NOT make /api/thumb or previewframe synchronous-ffmpeg again — that is the
+  freeze. Keep the placeholder+worker pattern.
+- FF discipline: everything through FF_LOCK (single), FF_THREADS=2.
+- The stale git-tag-on-push quirk recurs: after `--follow-tags`, verify
+  `git ls-remote --tags origin vX.Y.Z` points at the release commit; if not,
+  delete + re-push the tag explicitly.
+

@@ -13,6 +13,7 @@ import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.speech.RecognizerIntent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.graphics.Rect;
@@ -36,6 +37,7 @@ import android.provider.Settings;
 import android.util.Log;
 import android.util.Rational;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.DownloadListener;
@@ -229,6 +231,9 @@ public class MainActivity extends Activity {
     /* PiP: the page reports the playing video's rect; we crop the system
        PiP window to exactly that. */
     private volatile boolean videoPlaying = false;
+    private volatile boolean playerOpen = false;   // B4/B6: player sheet is showing
+    private static final int REQ_VOICE = 76;
+    private String voiceTarget = "home";           // B9: where to drop the transcript
     private volatile float vx = 0, vy = 0, vw = 0, vh = 0;
 
     /** Lockscreen / media-button controls for the in-app player (framework
@@ -554,7 +559,10 @@ public class MainActivity extends Activity {
         handleIntent(getIntent());   // cold start from a home-screen shortcut
 
         startBoot();
-        scanWatchFolderNow();
+        // A6: don't start a SAF content query during the launch window; defer it
+        // past first paint (it already no-ops when no folder is chosen).
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                new Runnable() { @Override public void run() { scanWatchFolderNow(); } }, 2000);
         // Keep the process + embedded server warm in the background so reopening the
         // app is instant (no ~15 s Chaquopy re-boot). Needs the notification permission
         // on Android 13+; without it the service still runs, just without a visible note.
@@ -1021,8 +1029,33 @@ public class MainActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (fullscreenChild != null) { exitVideoFullscreen(); return; }
+        // B6: back while a video is playing in the player sheet -> PiP (shell tier),
+        // so the user drops to the library and the video keeps playing small.
+        if (playerOpen && videoPlaying && autoPipEnabled()
+                && android.os.Build.VERSION.SDK_INT >= 26) {
+            if (web != null) web.evaluateJavascript("window.__playerToPip&&window.__playerToPip()", null);
+            tryEnterPip();
+            return;
+        }
         if (web.canGoBack()) web.goBack();
         else super.onBackPressed();
+    }
+
+    private boolean autoPipEnabled() {
+        return "1".equals(prefs().getString("pip_back", "1"));
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        // B4: while the player is open, remap hardware volume keys to ±5s seek.
+        if (playerOpen && videoPlaying
+                && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            int d = keyCode == KeyEvent.KEYCODE_VOLUME_UP ? 5 : -5;
+            if (web != null) web.evaluateJavascript(
+                "window.__volKey&&window.__volKey(" + d + ")", null);
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
     }
 
     @Override
@@ -1283,6 +1316,7 @@ public class MainActivity extends Activity {
         if (req == 73) { handleImportResult(res, data); return; }
         if (req == 74) { handleStoryGrabResult(res); return; }
         if (req == 75) { handleWatchFolderPick(res, data); return; }
+        if (req == REQ_VOICE) { handleVoiceResult(res, data); return; }
         if (req != REQ_IG_LOGIN) return;
         boolean ok = res == RESULT_OK && data != null && data.getBooleanExtra("loggedIn", false);
         // Tell the web UI the instant the login window closes (it also re-polls
@@ -1290,6 +1324,25 @@ public class MainActivity extends Activity {
         if (web != null) {
             web.evaluateJavascript("window.reelIgAuth&&window.reelIgAuth(" + ok + ")", null);
         }
+    }
+
+    // B9: speech recognizer result -> JS __voiceResult(text, target).
+    private void handleVoiceResult(int res, Intent data) {
+        String text = "";
+        if (res == RESULT_OK && data != null) {
+            java.util.ArrayList<String> list =
+                    data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+            if (list != null && !list.isEmpty()) text = list.get(0);
+        }
+        if (web == null) return;
+        if (text == null || text.isEmpty()) {
+            web.evaluateJavascript("window.__voiceError&&window.__voiceError()", null);
+            return;
+        }
+        String esc = text.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ");
+        String tgt = ("lib".equals(voiceTarget) ? "lib" : "home");
+        web.evaluateJavascript(
+            "window.__voiceResult&&window.__voiceResult('" + esc + "','" + tgt + "')", null);
     }
 
     @Override
@@ -2567,6 +2620,33 @@ public class MainActivity extends Activity {
         public void enterPip() {
             runOnUiThread(new Runnable() {
                 @Override public void run() { tryEnterPip(); }
+            });
+        }
+
+        // B4/B6: JS tells the shell whether the player sheet is currently open.
+        @JavascriptInterface
+        public void setPlayerOpen(final boolean open) {
+            playerOpen = open;
+        }
+
+        // B9: launch the system speech recognizer; result -> window.__voiceResult.
+        @JavascriptInterface
+        public void recognizeSpeech(final String target) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        voiceTarget = ("lib".equals(target) ? "lib" : "home");
+                        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "uz-UZ");
+                        i.putExtra(RecognizerIntent.EXTRA_PROMPT, "Gapiring…");
+                        startActivityForResult(i, REQ_VOICE);
+                    } catch (Exception e) {
+                        if (web != null) web.evaluateJavascript(
+                            "window.__voiceError&&window.__voiceError()", null);
+                    }
+                }
             });
         }
 

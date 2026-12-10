@@ -87,6 +87,7 @@ const state = {
   viewDoneUnseen: false,
   libCache: { video: null, audio: null },
   local: false,
+  playNext: store.get("rm.playnext") === "1",
 };
 
 /* ---------- local (on-device server) mode ----------
@@ -245,11 +246,14 @@ function paintJobs() {
 }
 function goTab(tab) {
   if (tab !== "home") wakeEngine();
+  saveScroll();                 // B7: remember where we were
   setTab(tab);
   if (tab === "jobs") { show(state.viewDoneUnseen ? "done" : "progress"); return; }
   show(tab);
   if (tab === "library") { moveSegInd(); loadLibrary(); }
   if (tab === "settings") renderSettings();
+  if (tab === "home") renderContinue();
+  restoreScroll();
 }
 $("back").addEventListener("click", () => show("home"));
 $("jobs-new").addEventListener("click", () => goTab("home"));
@@ -2259,10 +2263,243 @@ function chaptersFromProbe(p) {
   return out.filter((c, i) => i === 0 || c.t !== out[i - 1].t);
 }
 
-function paintFiles(list, files) {
+// After /api/thumb returns a placeholder, the background worker fills the cache.
+// One delayed refresh pass upgrades the visible thumbs to the real poster without
+// the user scrolling. Cheap: each request is non-blocking server-side.
+function refreshThumbs(list) {
+  if (!list || list._thumbRefresh) return;
+  list._thumbRefresh = setTimeout(() => {
+    list._thumbRefresh = null;
+    if (!document.body.contains(list)) return;
+    list.querySelectorAll("img.file-thumb[data-thumb]").forEach((img) => {
+      const base = img.getAttribute("data-thumb");
+      if (base) img.src = base + "&r=1";
+    });
+  }, 1800);
+}
+
+function fmtPos(s) {
+  s = Math.max(0, Math.floor(s || 0));
+  const m = Math.floor(s / 60), ss = s % 60;
+  return m + ":" + String(ss).padStart(2, "0");
+}
+
+// B1: "Davom etish" row on home from rm.pos (saved seconds) + rm.playtimes order.
+function renderContinue() {
+  const wrap = $("cont-row"), box = $("cont-list");
+  if (!wrap || !box) return;
+  let m = {}; try { m = JSON.parse(store.get("rm.pos") || "{}") || {}; } catch {}
+  let times = {}; try { times = JSON.parse(store.get("rm.playtimes") || "{}") || {}; } catch {}
+  const names = Object.keys(m).filter((n) => (m[n] || 0) > 5);
+  if (!names.length) { wrap.hidden = true; box.textContent = ""; return; }
+  names.sort((a, b) => (times[b] || 0) - (times[a] || 0));
+  box.textContent = "";
+  for (const n of names.slice(0, 8)) {
+    const it = document.createElement("button");
+    it.type = "button"; it.className = "cont-item";
+    const nm = n.replace(/\.[^.]+$/, "");
+    it.innerHTML = `<span class="cont-ic" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg></span>` +
+      `<span class="cont-name">${esc(nm)}</span><span class="cont-pos">${fmtPos(m[n])}</span>`;
+    it.addEventListener("click", () => {
+      const isAud = /\.(mp3|m4a|aac|flac|ogg|opus|wav)$/i.test(n);
+      openPlayer("/media/" + encodeURIComponent(n), n, isAud);
+    });
+    box.appendChild(it);
+  }
+  wrap.hidden = false;
+}
+if ($("cont-clear")) $("cont-clear").addEventListener("click", () => {
+  try { store.set("rm.pos", "{}"); state._pos = {}; } catch {}
+  renderContinue(); toast("✓ Tozalandi");
+});
+
+// B7: remember scroll position per tab / library kind.
+const _scrollMemo = {};
+function scrollKey() {
+  return state.tab === "library" ? ("lib:" + state.libKind) : state.tab;
+}
+function saveScroll() {
+  const mn = document.querySelector("main"); if (!mn) return;
+  _scrollMemo[scrollKey()] = mn.scrollTop;
+}
+function restoreScroll() {
+  const mn = document.querySelector("main"); if (!mn) return;
+  const v = _scrollMemo[scrollKey()];
+  if (v) requestAnimationFrame(() => { mn.scrollTop = v; });
+}
+
+// B8: one-hand mode (sizes only).
+function applyOneHand(on) { try { document.documentElement.classList.toggle("one-hand", !!on); } catch {} }
+applyOneHand(store.get("rm.onehand") === "1");
+
+// B9: voice search wiring + recognizer callbacks.
+function wireVoice(id, target) {
+  const b = $(id); if (!b) return;
+  b.addEventListener("click", () => {
+    if (window.ReelBridge && ReelBridge.recognizeSpeech) {
+      try { ReelBridge.recognizeSpeech(target); b.classList.add("rec"); setTimeout(() => b.classList.remove("rec"), 700); return; } catch {}
+    }
+    toast("✕ Ovoz bilan tanish mavjud emas");
+  });
+}
+window.__voiceResult = function (text, target) {
+  if (target === "lib") {
+    const q = $("lib-query");
+    if (q) { q.value = text || ""; q.dispatchEvent(new Event("input", { bubbles: true })); }
+  } else {
+    const u = $("url");
+    if (u) { u.value = text || ""; u.dispatchEvent(new Event("input", { bubbles: true })); u.focus(); }
+  }
+};
+window.__voiceError = function () { toast("✕ Ovoz olinmadi yoki bekor qilindi"); };
+
+
+// B2: undo a delete for 10s. The file was moved to a .trash folder (server returns
+// its trashed path); restore moves it back into DOWNLOAD_DIR.
+function offerUndoDelete(name, trashed) {
+  if (!trashed) return;
+  const bar = document.createElement("div");
+  bar.className = "undo-bar";
+  bar.setAttribute("role", "status");
+  const label = document.createElement("span");
+  label.textContent = "O‘chirildi: " + (name.length > 26 ? name.slice(0, 24) + "…" : name);
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = "Qaytarish";
+  bar.appendChild(label); bar.appendChild(btn);
+  document.body.appendChild(bar);
+  let done = false;
+  const close = () => { if (!done) { done = true; bar.remove(); } };
+  const timer = setTimeout(close, 10000);
+  btn.addEventListener("click", async () => {
+    clearTimeout(timer); close();
+    try {
+      const r = await api.post("/api/trash/restore", { trashed, name });
+      state.libCache[state.libKind] = null;
+      toast(r && r.ok ? "✓ Qaytarildi" : "✕ Qaytarib bo‘lmadi");
+      if (r && r.ok && state.view === "library") loadLibrary();
+    } catch { toast("✕ Qaytarib bo‘lmadi"); }
+  });
+}
+
+function fileRowHTML(f, sel, selectMode, plays, favs) {
   const IMG_RE = /\.(jpe?g|png|webp|gif|bmp|heic|avif|tiff)$/i;
   const AUD_RE = /\.(mp3|m4a|aac|flac|ogg|opus|wav|wma)$/i;
-  // v3.1: search filter + sort + multi-select
+  const fImg = IMG_RE.test(f.name);
+  const fAud = !fImg && AUD_RE.test(f.name);
+  const thumb = `/api/thumb?file=${encodeURIComponent(f.name)}`;
+  return (selectMode ? `<span class="file-check" aria-hidden="true">${sel.has(f.name) ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>' : ""}</span>` : "") +
+    `<button class="file-main" type="button" data-action="open"><span class="file-ic">${fAud
+      ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>'
+      : `<img class="file-thumb" loading="lazy" decoding="async" alt="" data-thumb="${esc(thumb)}" onerror="this.style.display='none'" src="${esc(thumb)}">` +
+        (fImg ? "" : `<span class="file-ic-play" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg></span>`)}</span>` +
+    `<span class="file-meta"><span class="file-name">${esc(f.name)}</span>` +
+    `<span class="file-sub">${esc((f.extension || "").toUpperCase())} · ${fmtBytes(f.size)}${plays[f.name] ? ` · ${plays[f.name]} ko'rilgan` : ""}${f.dup ? '<span class="dup-tag">takror</span>' : ""}</span></span></button>` +
+    `<button class="file-fav${favs.has(f.name) ? " is-on" : ""}" type="button" data-action="fav" aria-label="Sevimli"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.8 1-5.8L3.5 9.8l5.9-.9Z"/></svg></button>` +
+    `<button class="file-save" type="button" data-action="save" aria-label="Telefonga saqlash"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></button>` +
+    `<button class="file-share" type="button" data-action="share" aria-label="Ulashish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="2.4"/><circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="19" r="2.4"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/></svg></button>` +
+    `<button class="file-rename" type="button" data-action="rename" aria-label="Nomini o‘zgartirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>` +
+    `<button class="file-del" type="button" data-action="del" aria-label="O‘chirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.8 7V5.4A1.9 1.9 0 0 1 11.7 3.5h.6a1.9 1.9 0 0 1 1.9 1.9V7"/><path d="M6.7 7l.7 11.2A2.1 2.1 0 0 0 9.5 20.2h5a2.1 2.1 0 0 0 2.1-2L17.3 7"/><path d="M10 11v5M14 11v5"/></svg></button>`;
+}
+
+// One delegated listener set per list (attached once) instead of ~9 per row.
+// On the A05s, 500 rows x 9 listeners froze scrolling; delegation is O(1).
+function ensureFileDelegation(list) {
+  if (list._delegated) return;
+  list._delegated = true;
+
+  list.addEventListener("click", (e) => {
+    const row = e.target.closest(".file-row"); if (!row || !list.contains(row)) return;
+    const name = row.dataset.name; const f = (state._fileMap || new Map()).get(name); if (!f) return;
+    const selectMode = !!state.selectMode;
+    const src = "/media/" + encodeURIComponent(name);
+    const IMG_RE = /\.(jpe?g|png|webp|gif|bmp|heic|avif|tiff)$/i;
+    const AUD_RE = /\.(mp3|m4a|aac|flac|ogg|opus|wav|wma)$/i;
+    const fImg = IMG_RE.test(name); const fAud = !fImg && AUD_RE.test(name);
+    const btn = e.target.closest("[data-action]");
+    const action = btn ? btn.dataset.action : null;
+    if (action && action !== "open") {
+      if (action === "fav") { toggleFav(name, row); return; }
+      if (action === "rename") { openRename(name); return; }
+      if (action === "del") { confirmDeleteFile(list, row, name, f); return; }
+      if (action === "save") {
+        if (isLocal()) {
+          if (window.ReelBridge && ReelBridge.saveToPhone) { ReelBridge.saveToPhone(name); toast("↓ Saqlanmoqda…"); }
+          else if (!shareOnDevice(name)) openPlayer(src, name, fAud);
+          return;
+        }
+        const a = document.createElement("a"); a.href = src + "?dl=1"; a.download = name;
+        document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 1000);
+        toast("↓ Telefonga saqlanmoqda…"); return;
+      }
+      if (action === "share") {
+        if (isLocal()) { if (!shareOnDevice(name)) toast("✕ Ulab bo'lmadi"); }
+        else { try { navigator.share ? navigator.share({ title: name, url: location.origin + src }) : openPlayer(src, name, fAud); } catch { /* cancelled */ } }
+        return;
+      }
+      return;
+    }
+    if (selectMode) { toggleSelect(name, row); return; }
+    if (action === "open") {
+      bumpPlay(name);
+      if (fImg) { openMediaPreview(name, name); return; }
+      openPlayer(src, name, fAud);
+      if (state.playNext) armPlayQueueFromShown();
+    }
+  });
+
+  let sx = 0, sy = 0, swiping = false, srow = null;
+  list.addEventListener("touchstart", (e) => {
+    if (state.selectMode) return;
+    const row = e.target.closest(".file-row"); if (!row || e.target.closest("[data-action]")) return;
+    const t = e.changedTouches[0]; sx = t.clientX; sy = t.clientY; swiping = true; srow = row;
+  }, { passive: true });
+  list.addEventListener("touchmove", (e) => {
+    if (!swiping || !srow) return;
+    const t = e.changedTouches[0]; const dx = t.clientX - sx, dy = t.clientY - sy;
+    if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
+      srow.style.transform = `translateX(${Math.max(-96, dx)}px)`;
+      srow.style.opacity = String(Math.max(0.35, 1 - Math.abs(dx) / 240));
+    }
+  }, { passive: true });
+  list.addEventListener("touchend", (e) => {
+    if (!swiping || !srow) { swiping = false; return; } swiping = false;
+    const t = e.changedTouches[0]; const dx = t.clientX - sx; const row = srow; srow = null;
+    row.style.transform = ""; row.style.opacity = "";
+    if (dx < -70) { const del = row.querySelector(".file-del"); if (del) del.click(); }
+  }, { passive: true });
+}
+
+function confirmDeleteFile(list, row, name, f) {
+  askConfirm({
+    title: "O‘chirilsinmi?",
+    name: name,
+    meta: fmtBytes(f.size) + " · " + (f.extension || "").toUpperCase() +
+      (isLocal()
+        ? " — fayl shu telefonning korzinkasiga ko‘chiriladi."
+        : " — fayl server korzinkasiga ko‘chiriladi, kompyuterdan qaytarish mumkin."),
+    yes: "O‘chirish",
+    onYes: async () => {
+      const btn = row.querySelector(".file-del");
+      if (btn) btn.disabled = true;
+      try {
+        const r = await api.post("/api/delete", { file: name });
+        state.libCache[state.libKind] = null; // invalidate only the kind that changed
+        row.remove();
+        const left = list.querySelectorAll(".file-row").length;
+        $("lib-count").textContent = String(left);
+        $("lib-empty").hidden = left > 0;
+        offerUndoDelete(name, (r && r.trashed) || "");
+        toast("✓ O‘chirildi");
+      } catch (ex) {
+        toast("✕ " + ex.message);
+        if (btn) btn.disabled = false;
+      }
+    },
+  });
+}
+
+function paintFiles(list, files) {
   const q = (state.libQuery || "").trim().toLowerCase();
   let shown = q ? files.filter((f) => f.name.toLowerCase().includes(q)) : files.slice();
   const sort = state.libSort || "date";
@@ -2275,118 +2512,59 @@ function paintFiles(list, files) {
     b.modifiedAt - a.modifiedAt);
   const sel = state.selected || (state.selected = new Set());
   const selectMode = !!state.selectMode;
+
+  state._shownFiles = shown;
+  state._fileMap = new Map(shown.map((f) => [f.name, f]));
   list.textContent = "";
-  let _rowIdx = 0;
-  for (const f of shown) {
-    const row = document.createElement("div");
-    row.className = "file-row";
-    row.style.setProperty("--i", Math.min(_rowIdx++, 12));
-    if (selectMode && sel.has(f.name)) row.classList.add("is-sel");
-    const fImg = IMG_RE.test(f.name);
-    const fAud = !fImg && AUD_RE.test(f.name);
-    row.innerHTML =
-        (selectMode ? `<span class="file-check" aria-hidden="true">${sel.has(f.name) ? '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5L20 6"/></svg>' : ""}</span>` : "") +
-        `<button class="file-main" type="button"><span class="file-ic">${fAud
-          ? '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18V6l10-2v12"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/></svg>'
-          : `<img class="file-thumb" loading="lazy" alt="" onerror="this.style.display='none'" src="/api/thumb?file=${encodeURIComponent(f.name)}">` +
-            (fImg ? "" : `<span class="file-ic-play" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l11-6.5Z"/></svg></span>`)}</span>` +
-        `<span class="file-meta"><span class="file-name">${esc(f.name)}</span>` +
-        `<span class="file-sub">${esc((f.extension || "").toUpperCase())} \u00b7 ${fmtBytes(f.size)}${plays[f.name] ? ` · ${plays[f.name]} ko'rilgan` : ""}${f.dup ? '<span class="dup-tag">takror</span>' : ""}</span></span></button>` +
-        `<button class="file-fav${favs.has(f.name) ? " is-on" : ""}" type="button" aria-label="Sevimli"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.6l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.8 1-5.8L3.5 9.8l5.9-.9Z"/></svg></button>` +
-        `<button class="file-save" type="button" aria-label="${isLocal() ? "Telefonga saqlash" : "Telefonga saqlash"}"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m-5-5 5 5 5-5M5 19h14"/></svg></button>` +
-        `<button class="file-share" type="button" aria-label="Ulashish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="2.4"/><circle cx="6" cy="12" r="2.4"/><circle cx="18" cy="19" r="2.4"/><path d="M8.2 10.8l7.6-4.4M8.2 13.2l7.6 4.4"/></svg></button>` +
-        `<button class="file-rename" type="button" aria-label="Nomini o‘zgartirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg></button>` +
-        `<button class="file-del" type="button" aria-label="O\u2018chirish"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9.8 7V5.4A1.9 1.9 0 0 1 11.7 3.5h.6a1.9 1.9 0 0 1 1.9 1.9V7"/><path d="M6.7 7l.7 11.2A2.1 2.1 0 0 0 9.5 20.2h5a2.1 2.1 0 0 0 2.1-2L17.3 7"/><path d="M10 11v5M14 11v5"/></svg></button>`;
-    const src = "/media/" + encodeURIComponent(f.name);
-    row.querySelector(".file-main").addEventListener("click", () => {
-      if (selectMode) { toggleSelect(f.name, row); return; }
-      bumpPlay(f.name);
-      if (fImg) { openMediaPreview(f.name, f.name); return; }
-      openPlayer(src, f.name, fAud);
-    });
-    row.querySelector(".file-fav").addEventListener("click", (e) => { e.stopPropagation(); toggleFav(f.name, row); });
-    if (selectMode) row.addEventListener("click", (e) => {
-      if (e.target.closest(".file-main")) return; // handled above
-      toggleSelect(f.name, row);
-    });
-    row.querySelector(".file-save").addEventListener("click", () => {
-      /* on-device the file already lives here: the action opens it (share to
-         another app when the shell offers it, otherwise the in-app player).
-         LAN keeps the plain DownloadManager handoff below. */
-      if (isLocal()) {
-        // the file is already on the phone (app-private dir) — copy it to the
-        // PUBLIC Movies/Reel so it shows in Gallery/Files; fall back to opening.
-        if (window.ReelBridge && ReelBridge.saveToPhone) { ReelBridge.saveToPhone(f.name); toast("↓ Saqlanmoqda…"); }
-        else if (!shareOnDevice(f.name)) openPlayer(src, f.name, fAud);
-        return;
-      }
-      const a = document.createElement("a");
-      a.href = src + "?dl=1";
-      a.download = f.name;
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => a.remove(), 1000); // Firefox cancels if removed at once
-      toast("\u2193 Telefonga saqlanmoqda\u2026");
-    });
-    row.querySelector(".file-share").addEventListener("click", () => {
-      if (isLocal()) { if (!shareOnDevice(f.name)) toast("✕ Ulab bo'lmadi"); }
-      else { try { navigator.share ? navigator.share({ title: f.name, url: location.origin + src }) : openPlayer(src, f.name, fAud); } catch { /* cancelled */ } }
-    });
-    row.querySelector(".file-rename").addEventListener("click", () => openRename(f.name));
-    row.querySelector(".file-del").addEventListener("click", () => {
-      askConfirm({
-        title: "O\u2018chirilsinmi?",
-        name: f.name,
-        meta: fmtBytes(f.size) + " \u00b7 " + (f.extension || "").toUpperCase() +
-          (isLocal()
-            ? " \u2014 fayl shu telefonning korzinkasiga ko\u2018chiriladi."
-            : " \u2014 fayl server korzinkasiga ko\u2018chiriladi, kompyuterdan qaytarish mumkin."),
-        yes: "O\u2018chirish",
-        onYes: async () => {
-          const btn = row.querySelector(".file-del");
-          btn.disabled = true;
-          try {
-            await api.post("/api/delete", { file: f.name });
-            state.libCache[state.libKind] = null; // invalidate only the kind that changed
-            row.remove();
-            const left = list.querySelectorAll(".file-row").length;
-            $("lib-count").textContent = String(left);
-            $("lib-empty").hidden = left > 0;
-            toast("\u2713 O\u2018chirildi");
-          } catch (ex) {
-            toast("\u2715 " + ex.message);
-            btn.disabled = false;
-          }
-        },
-      });
-    });
-    // swipe a row left to delete (Apple Mail style)
-    let sx = 0, sy = 0, swiping = false;
-    row.addEventListener("touchstart", (e) => {
-      if (selectMode) return;
-      const t = e.changedTouches[0]; sx = t.clientX; sy = t.clientY; swiping = true;
-    }, { passive: true });
-    row.addEventListener("touchmove", (e) => {
-      if (!swiping) return;
-      const t = e.changedTouches[0]; const dx = t.clientX - sx, dy = t.clientY - sy;
-      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) {
-        row.style.transform = `translateX(${Math.max(-96, dx)}px)`;
-        row.style.opacity = String(Math.max(0.35, 1 - Math.abs(dx) / 240));
-      }
-    }, { passive: true });
-    row.addEventListener("touchend", (e) => {
-      if (!swiping) return; swiping = false;
-      const t = e.changedTouches[0]; const dx = t.clientX - sx;
-      row.style.transform = ""; row.style.opacity = "";
-      if (dx < -70) { const del = row.querySelector(".file-del"); if (del) del.click(); }
-    }, { passive: true });
-    list.appendChild(row);
-  }
+  if (list._thumbIO) { list._thumbIO.disconnect(); list._thumbIO = null; }
+  ensureFileDelegation(list);
   list.classList.toggle("select-mode", selectMode);
   list.classList.toggle("grid", !!state.libGrid);
   state._shown = shown.map((f) => f.name);
   $("lib-count").textContent = String(shown.length);
   $("lib-empty").hidden = shown.length > 0;
+
+  const CHUNK = 60;
+  let cursor = 0;
+  function buildRow(f, idx) {
+    const row = document.createElement("div");
+    row.className = "file-row";
+    row.dataset.name = f.name;
+    row.style.setProperty("--i", Math.min(idx, 12));
+    if (selectMode && sel.has(f.name)) row.classList.add("is-sel");
+    row.innerHTML = fileRowHTML(f, sel, selectMode, plays, favs);
+    return row;
+  }
+  function renderChunk() {
+    const frag = document.createDocumentFragment();
+    const end = Math.min(cursor + CHUNK, shown.length);
+    for (let i = cursor; i < end; i++) frag.appendChild(buildRow(shown[i], i));
+    cursor = end;
+    list.appendChild(frag);
+  }
+  function finish() {
+    if (list._thumbIO) { list._thumbIO.disconnect(); list._thumbIO = null; }
+    if (list._sentinel) { list._sentinel.remove(); list._sentinel = null; }
+  }
+  renderChunk();
+  if (cursor < shown.length && "IntersectionObserver" in window) {
+    const io = new IntersectionObserver((entries) => {
+      if (!entries.some((en) => en.isIntersecting)) return;
+      if (list._sentinel) list._sentinel.remove();
+      renderChunk();
+      if (cursor >= shown.length) { finish(); return; }
+      const s2 = document.createElement("div");
+      s2.className = "lib-sentinel"; s2.style.height = "1px";
+      list.appendChild(s2); io.observe(s2); list._sentinel = s2;
+    }, { rootMargin: "600px 0px" });
+    list._thumbIO = io;
+    const s0 = document.createElement("div");
+    s0.className = "lib-sentinel"; s0.style.height = "1px";
+    list.appendChild(s0); io.observe(s0); list._sentinel = s0;
+  } else if (cursor < shown.length) {
+    setTimeout(() => { while (cursor < shown.length) renderChunk(); }, 0);
+  }
+  refreshThumbs(list);
 }
 
 /* ---------- library tools (v3.1): search / sort / multi-select ---------- */
@@ -2520,6 +2698,7 @@ async function loadLibrary(retry = 0) {
          prev[prev.length - 1].modifiedAt === files[files.length - 1].modifiedAt));
     state.libCache[kind] = files;
     if (!same) paintFiles(list, files);
+    restoreScroll();
   } catch (ex) {
     clearTimeout(skel);
     if (skelShown) list.textContent = "";
@@ -2542,6 +2721,7 @@ function swapList() {
 }
 function pickKind(kind) {
   if (state.libKind === kind) return;
+  saveScroll();                 // B7: store the outgoing kind's scroll first
   state.libKind = kind;
   ["video", "audio", "photos", "stories", "gif"].forEach((k) => {
     const b = $("seg-" + k);
@@ -2677,7 +2857,23 @@ function setSpeed(rate) {
   if (P.el) P.el.playbackRate = rate;
   document.querySelectorAll("#pm-speeds .spd").forEach((b) =>
     b.classList.toggle("on", Number(b.dataset.spd) === rate));
+  // B10: remember the last speed per file
+  if (P.name) {
+    try {
+      const sp = state._speeds || (state._speeds = (() => { try { return JSON.parse(store.get("rm.speeds") || "{}") || {}; } catch { return {}; } })());
+      sp[P.name] = rate; state._speeds = sp; store.set("rm.speeds", JSON.stringify(sp));
+    } catch {}
+  }
 }
+// B4: hardware volume keys seek ±5s while the player is open (Java onKeyDown calls this).
+window.__volKey = function (d) {
+  const el = P.el; if (!el) return;
+  try {
+    const dur = isFinite(el.duration) ? el.duration : 1e9;
+    el.currentTime = Math.max(0, Math.min(dur, (el.currentTime || 0) + d));
+    toast((d > 0 ? "+" : "") + d + "s");
+  } catch {}
+};
 
 /* ---------- picture-in-picture, three tiers ----------
    shell    : APK -> ReelBridge.enterPip(), Android PiP cropped to the video
@@ -2856,7 +3052,7 @@ function openDocPip(v) {
     });
 }
 
-function openMenu() { $("pmenu").hidden = false; $("player-more").setAttribute("aria-expanded", "true"); }
+function openMenu() { paintFavMenu(); paintNextMenu(); $("pmenu").hidden = false; $("player-more").setAttribute("aria-expanded", "true"); }
 function closeMenu() { $("pmenu").hidden = true; $("player-more").setAttribute("aria-expanded", "false"); }
 function showFallback() {
   const v = $("video-el"), a = $("audio-el"), fb = $("player-fallback");
@@ -2893,7 +3089,20 @@ function openPlayer(src, name, isAudio, chapters) {
   bumpPlay(name);
   const savedPos = posMap()[name];
   if (savedPos > 2) el.addEventListener("loadedmetadata", () => { try { el.currentTime = savedPos; } catch {} }, { once: true });
-  setSpeed(1);
+  // B10: restore the last-used speed for this file (default 1×)
+  let spPrev = 1; try { spPrev = (JSON.parse(store.get("rm.speeds") || "{}") || {})[name] || 1; } catch {}
+  setSpeed(spPrev);
+  // B6/B4: tell the shell a player is open (back → PiP, volume keys → seek)
+  window.__playerOpen = true;
+  try { if (window.ReelBridge && ReelBridge.setPlayerOpen) ReelBridge.setPlayerOpen(true); } catch {}
+  // B10: auto-landscape for clearly-widescreen video (respects user having rotated)
+  if (!isAudio) el.addEventListener("loadedmetadata", () => {
+    try {
+      if (state._userRotated) return;
+      const vw = el.videoWidth || 0, vh = el.videoHeight || 0;
+      if (vw > vh * 1.2 && window.ReelBridge && ReelBridge.setLandscape) ReelBridge.setLandscape(true);
+    } catch {}
+  }, { once: true });
   paintFavMenu();
   renderChapters(chapters || state._pendChapters || []);
   state._pendChapters = null;
@@ -2943,6 +3152,9 @@ function closePlayer() {
     document.querySelector("main").inert = false;
     document.querySelector(".tabs").inert = false;
     if (lastFocus && lastFocus.focus) { try { lastFocus.focus(); } catch { /* gone */ } }
+    window.__playerOpen = false;
+    try { if (window.ReelBridge && ReelBridge.setPlayerOpen) ReelBridge.setPlayerOpen(false); } catch {}
+    try { if (window.ReelBridge && ReelBridge.setLandscape) ReelBridge.setLandscape(false); } catch {}
     return;
   }
   closeDocPip();
@@ -2964,9 +3176,29 @@ function closePlayer() {
     document.querySelector(".tabs").inert = false;
   });
   reportVideoState();   // the shell must stop cropping a PiP for a dead video
+  window.__playerOpen = false;
+  try { if (window.ReelBridge && ReelBridge.setPlayerOpen) ReelBridge.setPlayerOpen(false); } catch {}
+  try { if (window.ReelBridge && ReelBridge.setLandscape) ReelBridge.setLandscape(false); } catch {}
+  state._userRotated = false;
   if (lastFocus && lastFocus.focus) lastFocus.focus();
+  try { renderContinue(); } catch {}
 }
 $("player-close").addEventListener("click", closePlayer);
+// B6: back -> PiP. Hide the sheet, keep the video alive in the shell PiP window,
+// land the user on the Library tab. Mirrors the docPip close path.
+window.__playerToPip = function () {
+  if (!P.el) return;
+  savePos();
+  P.pipOnly = true;
+  window.__playerOpen = false;
+  try { if (window.ReelBridge && ReelBridge.setPlayerOpen) ReelBridge.setPlayerOpen(false); } catch {}
+  closeMenu();
+  $("player").hidden = true;
+  $("sheet-scrim").hidden = true;
+  document.querySelector("main").inert = false;
+  document.querySelector(".tabs").inert = false;
+  goTab("library");
+};
 document.addEventListener("visibilitychange", () => { if (document.hidden) savePos(); });
 $("c-play").addEventListener("click", pToggle);
 /* tap the picture itself to play/pause (YouTube-style); the control bar and the
@@ -3081,6 +3313,31 @@ if ($("pm-fav")) $("pm-fav").addEventListener("click", () => {
   }
   closeMenu();
 });
+// B3: play-next from the current library order (respects search/sort). The existing
+// ended-handler advances state.playQueue; we just populate it.
+function paintNextMenu() {
+  const b = $("pm-next"); if (!b) return;
+  const on = !!state.playNext;
+  b.setAttribute("aria-pressed", String(on));
+  const l = $("pm-next-label");
+  if (l) l.textContent = on ? "Ketma-ket ijro: yoniq" : "Ketma-ket ijro: o‘chiq";
+}
+function armPlayQueueFromShown() {
+  const order = (state._shown && state._shown.length) ? state._shown : null;
+  if (!order || !P.name) return;
+  const i = order.indexOf(P.name);
+  if (i < 0) return;
+  state.playQueue = order.slice(i);
+  state.playIdx = 0;
+}
+if ($("pm-next")) $("pm-next").addEventListener("click", () => {
+  state.playNext = !state.playNext;
+  try { store.set("rm.playnext", state.playNext ? "1" : "0"); } catch {}
+  if (state.playNext) armPlayQueueFromShown(); else { state.playQueue = null; state.playIdx = 0; }
+  paintNextMenu();
+  toast(state.playNext ? "✓ Ketma-ket ijro yoqildi" : "○ Ketma-ket ijro o‘chdi");
+});
+
 if ($("pm-sleep")) $("pm-sleep").addEventListener("click", () => {
   const opts = [0, 15, 30, 60];
   const next = opts[(opts.indexOf(state.sleepMin || 0) + 1) % opts.length];
@@ -3231,6 +3488,7 @@ document.querySelectorAll("#pm-speeds .spd").forEach((b) =>
 /* seek: pointer scrub + keyboard */
 const seek = $("c-seek");
 let seekTipTimer = 0;
+let _seekSeq = 0;
 function showSeekTip(clientX) {
   const tip = $("seek-tip"); const el = P.el;
   if (!tip) return;
@@ -3241,13 +3499,14 @@ function showSeekTip(clientX) {
   tip.hidden = false;
   tip.style.left = Math.max(80, Math.min(r.width - 80, f * r.width)) + "px";
   const now = performance.now();
-  if (now - seekTipTimer < 220) return;
+  if (now - seekTipTimer < 300) return;   // A3: 300ms debounce (was 220)
   seekTipTimer = now;
   const t = Math.floor(f * el.duration);
+  const seq = ++_seekSeq;                 // drop stale responses while scrubbing
   fetch("/api/previewframe?file=" + encodeURIComponent(P.name || "") + "&t=" + t)
     .then((r) => r.ok ? r.blob() : null)
     .then((b) => {
-      if (b && !tip.hidden) {
+      if (b && !tip.hidden && seq === _seekSeq) {
         const u = URL.createObjectURL(b);
         const old = tip.src;
         tip.src = u;
@@ -3278,13 +3537,29 @@ $("stage").addEventListener("contextmenu", (e) => {
   if (e.target.closest(".ctrl") || e.target.closest(".pmenu")) return;
   e.preventDefault(); openMenu();
 });
-let lpTimer = 0;
+let lpTimer = 0, hold2xTimer = 0, hold2xOn = false, preRate = 1;
+function engage2x() {
+  if (!P.el || P.isAudio || gMode) return;
+  clearTimeout(lpTimer);                 // 2× wins over the long-press menu
+  preRate = P.el.playbackRate || 1;
+  try { P.el.playbackRate = 2; } catch {}
+  hold2xOn = true;
+  toast("2× tez — qo'yib yuboring");
+}
+function release2x() {
+  if (!hold2xOn) return;
+  hold2xOn = false;
+  try { if (P.el) P.el.playbackRate = preRate; } catch {}
+}
 $("stage").addEventListener("touchstart", (e) => {
   if (e.target.closest(".ctrl") || e.target.closest(".pmenu")) return;
   lpTimer = setTimeout(openMenu, 520);
+  clearTimeout(hold2xTimer);
+  hold2xTimer = setTimeout(engage2x, 250);
 }, { passive: true });
-["touchend", "touchmove", "touchcancel"].forEach((ev) =>
-  $("stage").addEventListener(ev, () => clearTimeout(lpTimer), { passive: true }));
+["touchend", "touchcancel"].forEach((ev) =>
+  $("stage").addEventListener(ev, () => { clearTimeout(lpTimer); clearTimeout(hold2xTimer); release2x(); }, { passive: true }));
+$("stage").addEventListener("touchmove", () => { clearTimeout(lpTimer); clearTimeout(hold2xTimer); }, { passive: true });
 
 $("sheet-scrim").addEventListener("click", () => {
   if (!$("confirm-sheet").hidden) closeConfirm();
@@ -4156,6 +4431,13 @@ if ($("sel-unvault")) $("sel-unvault").addEventListener("click", async () => {
 });
 
 wireSwitch("sw-night", "rm.nighton");
+// B8: one-hand mode (sizes only, no layout/color change)
+wireSwitch("sw-onehand", "rm.onehand", (on) => applyOneHand(on));
+// B9: voice input for home + library search
+wireVoice("home-voice", "home");
+wireVoice("lib-voice", "lib");
+// B1: paint the continue row once on load (localStorage-only, no engine needed)
+renderContinue();
 if ($("night-start")) {
   $("night-start").value = store.get("rm.nightstart") || "02:00";
   $("night-end").value = store.get("rm.nightend") || "06:00";
@@ -4808,9 +5090,11 @@ document.addEventListener("visibilitychange", () => {
   }
 
   setTimeout(maybeWakeClipboard, 1200);
-  flushNetQueue();
-  trashAutoPrune();
-  watchedAutoDelete();
+  // A6: keep the boot tail off the first paint. These hit the (possibly cold)
+  // engine and disk; run them only once the UI is idle / settled.
+  const deferBootTasks = () => { flushNetQueue(); trashAutoPrune(); watchedAutoDelete(); };
+  if ("requestIdleCallback" in window) requestIdleCallback(deferBootTasks, { timeout: 2500 });
+  else setTimeout(deferBootTasks, 1500);
   setInterval(() => { if (inNightWindow()) flushNetQueue(); }, 60000);
   await capReattach();
   const batchUrls = (sp.get("batch") || "").split("\n").map((s) => s.trim()).filter(Boolean);
