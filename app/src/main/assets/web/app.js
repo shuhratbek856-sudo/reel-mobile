@@ -4997,18 +4997,11 @@ document.addEventListener("visibilitychange", () => {
     return had;
   }
   if (isLocal()) {
-    /* If a stale worker/cache actually existed, reload ONCE after the purge
-       settles so this load is re-served fresh from disk (the reload-loop
-       risk is capped by the sessionStorage guard). No worker -> no reload,
-       normal launches are untouched. */
-    purgeServiceWorkers().then((had) => {
-      if (!had) return;
-      try {
-        if (sessionStorage.getItem("rm.swpurge")) return;
-        sessionStorage.setItem("rm.swpurge", "1");
-      } catch { return; }
-      location.reload();
-    }).catch(() => {});
+    /* v4.48.1: purge any stale worker/cache fire-and-forget, but DO NOT reload.
+       serveStaticRequest + ServiceWorkerClient already serve the fresh bundle from
+       disk, so a reload only caused the post-update freeze. The current page keeps
+       running; the next launch starts clean anyway. */
+    purgeServiceWorkers().catch(() => {});
   }
   const registerSW = () => {
     if (isLocal()) return;   // APK never needs the offline worker (see purge above)

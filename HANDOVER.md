@@ -471,7 +471,62 @@ destroyed by the pre-4.46.1 export bug and cannot be recovered).
 - Do NOT make /api/thumb or previewframe synchronous-ffmpeg again — that is the
   freeze. Keep the placeholder+worker pattern.
 - FF discipline: everything through FF_LOCK (single), FF_THREADS=2.
-- The stale git-tag-on-push quirk recurs: after `--follow-tags`, verify
-  `git ls-remote --tags origin vX.Y.Z` points at the release commit; if not,
-  delete + re-push the tag explicitly.
+- RELEASE ORDER IS LOAD-BEARING (root cause of the recurring "draft / stale tag" bug):
+  1) commit, 2) `git tag`, 3) `git push origin main` then `git push origin <tag>`,
+  4) ONLY THEN create the GitHub release via the API for that tag. If you create the
+  release BEFORE the tag is pushed, GitHub makes the tag at the old HEAD; and if you
+  then `git push origin :refs/tags/vX` to "fix" it, GitHub DELETES the release AND
+  (on re-push) reverts it to DRAFT. Never delete a release's tag. If a release is
+  stuck draft, just PATCH it (`draft:false, make_latest:"true"`) — do not touch the tag.
+
+## v4.48.1 (20091) — universal post-update speedup + story crash fix
+
+### A) "update path = normal open path" (kills the 5-6s post-update freeze)
+1. Purge+reload REMOVED (the actual freeze):
+   - MainActivity onPageFinished: the needPurgeSW block no longer does
+     `sessionStorage rm.purgeReload + Promise.race + location.reload` or the 6s
+     force-reload watchdog. It now fires a background `serviceWorker.unregister()` +
+     `caches.delete()` and falls straight through to the 8s render watchdog (kept).
+     Rationale: serveStaticRequest (:285) + installServiceWorkerClient (:320) already
+     serve the fresh bundle from disk, so a reload only caused the freeze/flash.
+   - app.js purgeServiceWorkers(): the reload-once (`rm.swpurge` guard + location.reload)
+     is gone; APK just purges fire-and-forget.
+2. onCreate cleanup block (was web.clearCache(true)+clearFormData+removeAllCookies+flush
+   on version change) is DELETED except the version check → it now only sets needPurgeSW
+   and stamps web_ver. Removing removeAllCookies also STOPS wiping the IG session on every
+   OTA (users no longer forced to re-login after an update).
+3. Content-hash stamps (not version name):
+   - Web: `syncWebAssets()` + `walkWebAsset()` — per-file `name|size:CRC32` manifest in
+     `web/.webmanifest`; only changed/new files are written to disk. Falls back to
+     deleteRecursive+copyAssets on any error.
+   - tmxlib: `extractTmxlib` stamp is now `assetSig("tmxlib.zip")` (size+CRC32). Unchanged
+     zip + complete dir → skip the ~40 MB unzip entirely. When changed: SINGLE attempt
+     (removed the old second full delete+unzip); partial → defer to next launch.
+     NOTE: the spec's "atomic temp-dir swap" was intentionally NOT done — renaming the
+     live ffmpeg lib dir mid-run is an unrecoverable crash risk and cannot be device-tested
+     here; the content-hash skip achieves the same perf goal safely.
+4. boot() sets THREAD_PRIORITY_BACKGROUND so web/tmxlib IO never competes with the paint.
+
+### B) Story "kicked out of app" crash (IgStoryGrabActivity)
+- Root cause (code-confirmed; NO device/logcat available in this env): line 52 did
+  `CookieManager.setAcceptThirdPartyCookies(null, true)` BEFORE the WebView existed → NPE
+  → whole process crash 1-2s after tapping a story (matches "app throws me out").
+- Fixes: WebView is created FIRST, then `setAcceptThirdPartyCookies(web, true)` in try/catch;
+  entire onCreate wrapped in try/catch → on any error `setResult(RESULT_CANCELED)+finish()`
+  (stay in-app); added `shouldOverrideUrlLoading` that only lets http(s) load and swallows
+  instagram:// / fb:// / market:// / intent:// (prevents launching another app);
+  `onReceivedError` → finishWithResult; a dark header "Hikoya olinmoqda…" + progress bar
+  replaces the black screen. UA switched to the same Windows Chrome/122 as the IG session.
+- JS side unchanged: stories ok:false + catch still call ReelBridge.grabStory; result flows
+  back via MainActivity.handleStoryGrabResult → POST /api/igimport → window.__onStoryImported.
+
+### Verified
+- node --check app.js PASS; python ast.parse PASS (server, mobile_entry, engine, models);
+  assembleArm64Release PASS; aapt badging = 4.48.1 / 20091.
+- NOT device-tested (no A05s / no adb device connected here — logcat could not be captured,
+  so B was fixed by deterministic code inspection of the NPE + missing URL guard).
+- Manual check list for the user: (1) OTA over old version → first open ~1-2s, no reload
+  flash, taps instant; (2) plain cold open unchanged; (3) story tap → no app exit, either
+  grabs or returns to app; (4) library/scroll + download-finish no regression.
+
 

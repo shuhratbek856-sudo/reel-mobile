@@ -171,7 +171,6 @@ public class MainActivity extends Activity {
     // evaluating an unregister script once, then reloading — WITHOUT wiping
     // localStorage, so theme / repo / Serper key survive the update.
     private volatile boolean needPurgeSW = false;
-    private volatile boolean swPurgeSettled = false;
     private volatile boolean bootWatchArmed = false;
     private volatile boolean bootWatchReloaded = false;
     private MediaSession mediaSession = null;
@@ -384,21 +383,16 @@ public class MainActivity extends Activity {
         // are the real cause of the "opens to a blank screen with a spinner".
         try { s.setUserAgentString(s.getUserAgentString() + " ReelApp"); } catch (Throwable ignored) {}
 
-        /* Update self-heal: when the app version changed, drop any WebView HTTP
-           cache and Service Worker left behind by the previous build. A stale
-           worker can serve a mismatched bundle (old app.js + new index.html, or a
-           dead API cache) after an over-the-air update, which the user experiences
-           as "the app is completely dead РІР‚вЂќ nothing responds". localStorage (theme,
-           settings, onboarding-seen) is intentionally preserved. */
+        /* Update self-heal (v4.48.1): on a version change we NO LONGER clear the
+           WebView HTTP cache, form data, cookies or call flush() on the main thread —
+           those were the post-update freeze and they also wiped the IG session on every
+           OTA. serveStaticRequest + ServiceWorkerClient already deliver the fresh bundle
+           from disk, so we only flag a fire-and-forget Service Worker unregister (see
+           onPageFinished) and never reload. localStorage is preserved. */
         try {
             String prevWebVer = prefs().getString("web_ver", "");
             if (!BuildConfig.VERSION_NAME.equals(prevWebVer)) {
-                web.clearCache(true);
-                web.clearFormData();
-                CookieManager cm = CookieManager.getInstance();
-                cm.removeAllCookies(null);
-                cm.flush();
-                needPurgeSW = true;   // unregister stale worker + reload, see onPageFinished
+                needPurgeSW = true;   // unregister stale worker on first paint, no reload
                 prefs().edit().putString("web_ver", BuildConfig.VERSION_NAME).apply();
             }
         } catch (Throwable ignored) { /* best-effort; never block startup */ }
@@ -442,46 +436,20 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                /* One-time post-update cleanup: unregister any Service Worker left by
-                   the previous build and delete its caches, then reload so the fresh,
-                   correct front-end is served straight from disk. localStorage is kept. */
+                /* v4.48.1: the post-update Service Worker cleanup is now fire-and-forget
+                   and NEVER reloads. serveStaticRequest + ServiceWorkerClient already serve
+                   the fresh front-end from disk, so the old "settle + location.reload + 6s
+                   watchdog" only produced the 5-6s post-update freeze. We unregister any
+                   stale worker and delete its caches in the background; the current page
+                   (already the new bundle) keeps running untouched. */
                 if (needPurgeSW) {
                     needPurgeSW = false;
-                    // Unregister + delete caches, then reload FROM JS only after
-                    // those promises settle (2.5s race timeout). The old code
-                    // fired the async unregister and reloaded after a fixed
-                    // 350ms: on a slow phone the reload raced the unregister,
-                    // the stale SW kept control of the reload, served a
-                    // mismatched cached bundle (old index + new app.js), and
-                    // the app froze right after the home screen painted.
                     view.evaluateJavascript(
                         "(function(){try{"
-                        + "try{sessionStorage.setItem('rm.purgeReload','1');}catch(e){}"
-                        + "var ps=[];"
-                        + "if('serviceWorker' in navigator){ps.push(navigator.serviceWorker.getRegistrations().then(function(rs){return Promise.allSettled(rs.map(function(r){try{return r.unregister();}catch(e){return null;}}));}).catch(function(){}));}"
-                        + "if(window.caches){ps.push(caches.keys().then(function(ks){return Promise.allSettled(ks.map(function(k){return caches.delete(k);}));}).catch(function(){}));}"
-                        + "var done=function(){setTimeout(function(){location.reload();},30);};"
-                        + "Promise.race([Promise.allSettled(ps),new Promise(function(res){setTimeout(res,2500);})]).then(done,done);"
-                        + "}catch(e){try{location.reload();}catch(_){}}})()", null);
-                    // Watchdog: if the JS-driven reload never lands (blocked
-                    // script / dead renderer), force one fresh load after 6s.
-                    // Skipped when the reload already ran (sessionStorage flag
-                    // survives it) or a normal finish has been seen since.
-                    final WebView v = view;
-                    v.postDelayed(new Runnable() {
-                        @Override public void run() {
-                            if (swPurgeSettled) return;
-                            v.evaluateJavascript(
-                                "(function(){try{return sessionStorage.getItem('rm.purgeReload')||'0';}catch(e){return '0';}})()",
-                                result -> {
-                                    if (swPurgeSettled) return;
-                                    if (!"\"1\"".equals(result)) v.loadUrl("http://" + LOCAL + "/");
-                                });
-                        }
-                    }, 6000);
-                    return;
+                        + "if('serviceWorker' in navigator){navigator.serviceWorker.getRegistrations().then(function(rs){rs.forEach(function(r){try{r.unregister();}catch(e){}});}).catch(function(){});}"
+                        + "if(window.caches){caches.keys().then(function(ks){ks.forEach(function(k){try{caches.delete(k);}catch(e){}});}).catch(function(){});}"
+                        + "}catch(e){}})()", null);
                 }
-                swPurgeSettled = true;
                 /* Render watchdog: if this load finishes but the page never
                    reports its first paint (markRendered) within 8s, reload
                    once — a hung renderer otherwise freezes the home screen
@@ -601,6 +569,8 @@ public class MainActivity extends Activity {
     }
 
     private void boot() throws Exception {
+        // A4: keep the boot IO (web sync, tmxlib) off the UI's critical path.
+        try { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND); } catch (Throwable ignored) {}
         File reel = new File(getFilesDir(), "reel");
         File webDir = new File(reel, "web");
         File tmxlib = new File(reel, "tmxlib");
@@ -613,9 +583,15 @@ public class MainActivity extends Activity {
         File webStamp = new File(webDir, ".ver");
         if (!slurp(webStamp).equals(ver)) {
             WEB_CACHE.clear();
-            setBoot("Interfeys ochilmoqdaРІР‚В¦");
-            deleteRecursive(webDir);
-            copyAssets("web", webDir);
+            setBoot("Interfeys ochilmoqda…");
+            // v4.48.1: incremental — copy only files whose size+CRC32 changed,
+            // instead of deleteRecursive + rewriting the whole bundle to eMMC.
+            try {
+                syncWebAssets(webDir);
+            } catch (Throwable t) {
+                deleteRecursive(webDir);
+                try { copyAssets("web", webDir); } catch (Exception ignored) {}
+            }
             write(webStamp, ver);
         }
 
@@ -788,36 +764,49 @@ public class MainActivity extends Activity {
     }
 
     /** Unpack the Termux shared libraries ffmpeg links against, if needed.
-        Runs the unzip only when the version stamp is stale OR a completeness
-        check finds a sentinel lib missing (interrupted/partial unpack). Writes
-        the stamp ONLY after the libs verify complete, so a failed pass retries
-        on the next launch (or on a manual re-extract). */
+     *  v4.48.1: the stamp is now the tmxlib.zip CONTENT signature (size+CRC32), not
+     *  the app version — so an OTA that does not change the ffmpeg libs skips the
+     *  unzip entirely (the old version-name stamp forced a full re-unzip of ~40 MB
+     *  on every update, a major post-update IO cost). When the zip DID change we do
+     *  a single attempt; a partial read is left for the next launch (sentinel check)
+     *  rather than a second full delete+unzip. Atomic dir-swap was deliberately NOT
+     *  used: renaming the lib dir while ffmpeg may hold it is an unrecoverable risk. */
     private boolean extractTmxlib(File tmxlib, boolean force) {
         try {
             File stamp = new File(tmxlib, ".done");
-            if (!force && slurp(stamp).equals(BuildConfig.VERSION_NAME) && tmxlibComplete(tmxlib)) {
+            String sig = assetSig("tmxlib.zip");
+            if (!force && sig.equals(slurp(stamp)) && tmxlibComplete(tmxlib)) {
                 return true;
             }
-            deleteRecursive(tmxlib);
-            tmxlib.mkdirs();
-            unzipAsset("tmxlib.zip", tmxlib);
-            if (tmxlibComplete(tmxlib)) {
-                write(stamp, BuildConfig.VERSION_NAME);
-                return true;
-            }
-            // second attempt for a transient partial read (eMMC hiccup mid-unzip)
             deleteRecursive(tmxlib);
             tmxlib.mkdirs();
             unzipAsset("tmxlib.zip", tmxlib);
             boolean ok = tmxlibComplete(tmxlib);
-            if (ok) write(stamp, BuildConfig.VERSION_NAME);
-            else bootError = "tmxlib: kutubxona to'liq ochilmadi";
+            if (ok) write(stamp, sig);
+            else bootError = "tmxlib: kutubxona to'liq ochilmadi (keyingi ochilishda qayta uriladi)";
             return ok;
         } catch (Exception e) {
             bootError = "tmxlib: " + brief(e);
             return false;
         }
     }
+
+    /** size + CRC32 of an APK asset, as a stable signature ("" on failure). */
+    private String assetSig(String assetName) {
+        try {
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            long size = 0;
+            InputStream in = getAssets().open(assetName);
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) { crc.update(buf, 0, n); size += n; }
+            in.close();
+            return size + ":" + crc.getValue();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
 
     /** Sentinel libs spanning the archive (early, middle, last) so a truncated
         unzip is caught even though libz.so.1 is near the end of the entries. */
@@ -932,6 +921,61 @@ public class MainActivity extends Activity {
             }
         }
     }
+
+    /** v4.48.1: copy the bundled web assets only where size+CRC32 changed, tracked
+     *  in a .webmanifest under webDir. Avoids rewriting the whole front-end on every
+     *  OTA update (the old deleteRecursive + full copy was post-update IO churn). */
+    private void syncWebAssets(File webDir) throws Exception {
+        File manifest = new File(webDir, ".webmanifest");
+        java.util.HashMap<String, String> prev = new java.util.HashMap<>();
+        try {
+            for (String ln : slurp(manifest).split("\n")) {
+                int i = ln.indexOf('|');
+                if (i > 0) prev.put(ln.substring(0, i), ln.substring(i + 1));
+            }
+        } catch (Throwable ignored) {}
+        java.util.HashMap<String, String> cur = new java.util.HashMap<>();
+        if (!webDir.exists() && !webDir.mkdirs()) throw new Exception("webDir");
+        walkWebAsset("web", "", webDir, prev, cur);
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : cur.entrySet())
+            sb.append(e.getKey()).append('|').append(e.getValue()).append('\n');
+        write(manifest, sb.toString());
+    }
+
+    private void walkWebAsset(String path, String rel, File outDir,
+                              java.util.Map<String, String> prev,
+                              java.util.Map<String, String> cur) throws Exception {
+        String[] kids = getAssets().list(path);
+        if (kids == null || kids.length == 0) return;
+        if (!outDir.exists() && !outDir.mkdirs()) throw new Exception("outDir");
+        for (String name : kids) {
+            String assetPath = path + "/" + name;
+            String relPath = rel.isEmpty() ? name : rel + "/" + name;
+            String[] grand = getAssets().list(assetPath);
+            if (grand != null && grand.length > 0) {
+                walkWebAsset(assetPath, relPath, new File(outDir, name), prev, cur);
+            } else {
+                java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+                long size = 0;
+                InputStream in = getAssets().open(assetPath);
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) { crc.update(buf, 0, n); size += n; }
+                in.close();
+                String sig = size + ":" + crc.getValue();
+                cur.put(relPath, sig);
+                File dst = new File(outDir, name);
+                if (sig.equals(prev.get(relPath)) && dst.exists()) continue; // unchanged
+                InputStream in2 = getAssets().open(assetPath);
+                OutputStream os = new FileOutputStream(dst);
+                pump(in2, os);
+                os.close();
+                in2.close();
+            }
+        }
+    }
+
 
     private void unzipAsset(String assetName, File dir) throws Exception {
         InputStream raw = getAssets().open(assetName);
