@@ -645,7 +645,11 @@ def _run_download(job: Job) -> None:
             job.percent = 100.0
             if job.opts.get("loudnorm") and job.filepath:
                 _apply_loudnorm(job)
-            _pregen_poster(job.filepath)
+            # Off the critical path: warming the poster must NEVER hold the
+            # ACTIVE/same_url semaphore (that froze the engine on low-RAM phones).
+            if job.filepath:
+                threading.Thread(target=_pregen_poster, args=(job.filepath,),
+                                 daemon=True).start()
         else:
             job.status = "error"
             job.error = result.error or "noma'lum xatolik"
@@ -1932,7 +1936,7 @@ def convert_media(file: str, op: str, p: dict) -> dict:
 THUMB_DIR = DATA / "thumbs"
 
 
-def thumb_bytes(name: str) -> tuple[bytes, str] | None:
+def thumb_bytes(name: str, timeout: int = 30) -> tuple[bytes, str] | None:
     """A small poster image for a library file (video -> first frame via ffmpeg,
     image -> itself), cached on disk. Returns (bytes, content_type) or None."""
     src = resolve_media(name)
@@ -1969,7 +1973,7 @@ def thumb_bytes(name: str) -> tuple[bytes, str] | None:
     # yield nothing. Take the first frame for gifs, a 1s-in frame for videos.
     seek = [] if ext == "gif" else ["-ss", "1"]
     rc, _err = run_ffmpeg(["-y", *seek, "-i", str(src), "-frames:v", "1",
-                           "-vf", "scale=240:-2", "-q:v", "4", str(tmp)], timeout=30)
+                           "-vf", "scale=240:-2", "-q:v", "4", str(tmp)], timeout=timeout)
     if rc != 0 or not tmp.is_file() or tmp.stat().st_size < 64:
         try:
             tmp.unlink()
@@ -1997,7 +2001,7 @@ def _pregen_poster(filepath: str) -> None:
         if p.suffix[1:].lower() not in (MEDIA_EXTENSIONS | {"gif"}):
             return  # audio has no poster
         rel = str(p.resolve().relative_to(DOWNLOAD_DIR.resolve())).replace("\\", "/")
-        thumb_bytes(rel)
+        thumb_bytes(rel, timeout=12)
     except Exception:  # noqa: BLE001 - pre-warm is strictly optional
         pass
 

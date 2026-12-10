@@ -2435,10 +2435,14 @@ if ($("lib-grid")) {
     $("lib-grid").setAttribute("aria-pressed", String(state.libGrid));
     const kind = state.libKind;
     const list = $("file-list");
-    if (state.libCache[kind]) {
+    const files = state.libCache[kind];
+    if (files) {
+      // Animate only small lists - on the A05s, animating hundreds of rows at
+      // once stalls the compositor and reads as a freeze.
+      const animate = list && files.length <= 60;
       if (list) list.classList.remove("file-list--anim");
-      paintFiles(list, state.libCache[kind]);
-      if (list) {
+      paintFiles(list, files);
+      if (animate) {
         list.classList.add("file-list--anim");
         setTimeout(() => list.classList.remove("file-list--anim"), 420);
       }
