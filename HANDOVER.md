@@ -529,4 +529,30 @@ destroyed by the pre-4.46.1 export bug and cannot be recovered).
   flash, taps instant; (2) plain cold open unchanged; (3) story tap → no app exit, either
   grabs or returns to app; (4) library/scroll + download-finish no regression.
 
+### Story round 5 — "only images downloaded" (3 images) fix (uncommitted on top of 4.48.1 tree)
+User report: story download completes but only images land (3 images, videos missing).
+Root causes found by code inspection + fixed in working tree (NOT released by this agent):
+1. Partial-success short-circuit (server.py download_photos stories): yt-dlp tray run
+   with ignoreerrors=True drops failing VIDEO entries silently (merge-required formats
+   abort without runnable ffmpeg) while image stories succeed; old code then did
+   `if saved: break` + return ok — fallback never ran. Fix: explicit format pick in
+   _run (ffmpeg_available -> bv*+ba/best-merge; else progressive-single-file only),
+   expected-count tracking from extract_info entries, stop only when
+   len(saved) >= expected; otherwise always merge _ig_story_fallback results
+   (dedupe by media-id core substring vs yt-dlp filenames).
+2. _ig_pick_url dash fallthrough: video items whose API payload has only
+   video_dash_manifest (no video_versions URL) fell through to the poster image and
+   saved a JPG as the "story". Fix: sentinel ("", ".mpd") — caller skips + logs;
+   also picks the largest video_versions variant instead of [0].
+3. WebView grab path missed adaptive videos: IgStoryGrabActivity.sniff now also
+   accepts .mpd/.m3u8 paths + performance-resource URLs from the DOM collector;
+   _ig_import_urls routes manifests through yt-dlp generic extraction
+   (UA+Cookie+Referer headers, ffmpeg_opts) instead of saving manifest text.
+Verified: python ast.parse PASS; offline unit tests (mocked urlopen + fake
+yt_dlp): _ig_pick_url best/dash/image PASS, import jpg+manifest PASS,
+host allowlist PASS, fallback dash-skip PASS (test file kept outside repo:
+%TEMP%/opencode/test_story_fix.py). NOT device/IG-tested (no session/network here);
+needs on-device tray test with mixed photo+video stories after next release.
+User session itself is fine (images downloaded prove gate passes).
+
 

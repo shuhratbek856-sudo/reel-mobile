@@ -910,9 +910,17 @@ def _ig_fetch_json(url: str, cookie_hdr: str) -> dict:
 
 
 def _ig_pick_url(item: dict) -> tuple[str, str]:
-    vids = item.get("video_versions") or []
-    if vids and vids[0].get("url"):
-        return vids[0]["url"], ".mp4"
+    vids = [v for v in (item.get("video_versions") or [])
+            if isinstance(v, dict) and v.get("url")]
+    if vids:
+        best_v = max(vids, key=lambda v: (v.get("width") or 0) * (v.get("height") or 0))
+        return best_v["url"], ".mp4"
+    if item.get("video_dash_manifest"):
+        # Video exists but the API gave only a DASH manifest, no direct file.
+        # Sentinel ("", ".mpd"): callers must NOT save the poster image as if
+        # it were the story — that is exactly the "only images downloaded"
+        # failure. The video must come through yt-dlp / the WebView grab.
+        return "", ".mpd"
     cands = [c for c in ((item.get("image_versions2") or {}).get("candidates") or [])
              if isinstance(c, dict) and c.get("url")]
     if cands:
@@ -969,6 +977,44 @@ def _ig_import_urls(urls: list) -> dict:
         host = (_up.urlparse(u).hostname or "").lower()
         if not (host.endswith("cdninstagram.com") or host.endswith("fbcdn.net")
                 or host.endswith("instagram.com")):
+            continue
+        path_lower = _up.urlparse(u).path.lower()
+        if path_lower.endswith(".mpd") or path_lower.endswith(".m3u8"):
+            # Adaptive manifest the WebView player actually used: fetch the
+            # media through yt-dlp's generic extractor instead of saving
+            # manifest text as a fake media file.
+            try:
+                import yt_dlp
+                yopts = {
+                    **ffmpeg_opts(),
+                    "quiet": True, "no_warnings": True, "noplaylist": True,
+                    "socket_timeout": 30,
+                    "http_headers": {
+                        "User-Agent": IG_DESKTOP_UA, "Cookie": cookie_hdr,
+                        "Referer": "https://www.instagram.com/",
+                    },
+                    "outtmpl": str(DOWNLOAD_DIR / f"hikoya_grab{int(time.time())}_{i}.%(ext)s"),
+                }
+                with yt_dlp.YoutubeDL(yopts) as ydl:
+                    info = ydl.extract_info(u, download=True) or {}
+                got: list[str] = []
+
+                def _harv2(node):
+                    if not isinstance(node, dict):
+                        return
+                    for d in (node.get("requested_downloads") or []):
+                        fp = d.get("filepath")
+                        if fp and Path(fp).exists():
+                            got.append(Path(fp).name)
+                    for e in (node.get("entries") or []):
+                        _harv2(e)
+
+                _harv2(info)
+                for n in got:
+                    if n not in saved:
+                        saved.append(n)
+            except Exception as exc:  # noqa: BLE001
+                _log(f"igimport manifest failed: {exc!r:.160}")
             continue
         ext = Path(_up.urlparse(u).path).suffix.lower()
         if ext not in (".mp4", ".jpg", ".jpeg", ".png", ".webp"):
@@ -1049,6 +1095,8 @@ def _ig_story_fallback(url: str, ck: Path) -> list[str]:
         try:
             src_url, ext = _ig_pick_url(it)
             if not src_url:
+                if ext == ".mpd":
+                    _log(f"ig fallback: dash-only video skipped (no direct file) pk={it.get('pk')}")
                 continue
             pk = str(it.get("pk") or it.get("id") or int(time.time()))
             out = DOWNLOAD_DIR / f"hikoya_{pk[:16]}{ext}"
@@ -1103,6 +1151,14 @@ def download_photos(url: str, kind: str = "photos") -> dict:
             }
             if cookie:
                 opts["http_headers"] = {"User-Agent": IG_DESKTOP_UA}
+            if ffmpeg_available():
+                opts["format"] = "bv*+ba/b[acodec!=none][vcodec!=none]/b"
+            else:
+                # No runnable ffmpeg: a merge-required pick aborts every
+                # VIDEO entry while image stories still download — the
+                # "only images downloaded" failure. Prefer single-file
+                # progressive formats so videos survive without merging.
+                opts["format"] = "b[ext=mp4][acodec!=none][vcodec!=none]/b[acodec!=none][vcodec!=none]/b"
             with yt_dlp.YoutubeDL(opts) as ydl:
                 return ydl.extract_info(target, download=True)
 
@@ -1147,11 +1203,16 @@ def download_photos(url: str, kind: str = "photos") -> dict:
             tray = f"https://www.instagram.com/stories/{user}/"
             if tray not in targets:
                 targets.append(tray)
+        expected = 0
         for target in targets:
             before = ({p.name for p in DOWNLOAD_DIR.glob(prefix + "_*")}
                       if DOWNLOAD_DIR.is_dir() else set())
             try:
-                _harvest(_run(target, "1-100", tray=(target != url)), saved)
+                info = _run(target, "1-100", tray=(target != url))
+                _harvest(info, saved)
+                entries = [e for e in (((info or {}).get("entries") or []))
+                           if isinstance(e, dict)]
+                expected = max(expected, len(entries) if entries else 1)
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
                 _log(f"stories target={target} failed: {exc!r:.300}")
@@ -1161,15 +1222,27 @@ def download_photos(url: str, kind: str = "photos") -> dict:
                     for p in sorted(DOWNLOAD_DIR.glob(prefix + "_*")):
                         if p.name not in before and p.is_file() and p.name not in saved:
                             saved.append(p.name)
-            if saved:
+            # Stop only when everything expected actually landed. The old
+            # "break on any saved" returned success with ONLY the image
+            # stories whenever video entries failed on the tray target.
+            if saved and expected and len(saved) >= expected:
                 break
-        if not saved:
-            # yt-dlp's IG extractor was rejected — retry through the direct
-            # web-API path with the same logged-in session.
+        if not saved or not expected or len(saved) < expected:
+            # yt-dlp missed items (rejected extractor, or video entries that
+            # failed while images landed) — fill the gaps through the direct
+            # web-API path with the same logged-in session, then merge.
             try:
-                saved = _ig_story_fallback(url, ck)
-                if saved:
-                    _log(f"stories: fallback saved {len(saved)}")
+                extra = _ig_story_fallback(url, ck)
+                if extra:
+                    _log(f"stories: fallback saved {len(extra)}")
+                    for name in extra:
+                        stem = Path(name).stem
+                        core = stem[len(prefix) + 1:] if stem.startswith(prefix + "_") else stem
+                        if name in saved:
+                            continue
+                        if core and any(core in s for s in saved):
+                            continue  # same media id already downloaded via yt-dlp
+                        saved.append(name)
             except Exception as exc:  # noqa: BLE001
                 _log(f"ig fallback failed: {exc!r:.200}")
         if saved:

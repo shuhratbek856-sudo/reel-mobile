@@ -150,7 +150,8 @@ public class IgStoryGrabActivity extends Activity {
         if (!(host.endsWith("cdninstagram.com") || host.endsWith("fbcdn.net"))) return;
         String p = uri.getPath() == null ? "" : uri.getPath().toLowerCase();
         if (p.endsWith(".mp4") || p.endsWith(".jpg") || p.endsWith(".jpeg")
-                || p.endsWith(".png") || p.endsWith(".webp")) {
+                || p.endsWith(".png") || p.endsWith(".webp")
+                || p.endsWith(".mpd") || p.endsWith(".m3u8")) {
             synchronized (found) { found.add(uri.toString()); }
         }
     }
@@ -162,6 +163,7 @@ public class IgStoryGrabActivity extends Activity {
                     "(function(){var out=[];var push=function(u){if(u&&/cdninstagram|fbcdn/.test(u))out.push(u);};"
                     + "document.querySelectorAll('video').forEach(function(v){push(v.currentSrc||v.src);push(v.poster);});"
                     + "document.querySelectorAll('img').forEach(function(i){push(i.currentSrc||i.src);});"
+                    + "try{performance.getEntriesByType('resource').forEach(function(r){push(r.name);});}catch(e){}"
                     + "return JSON.stringify(out);})()",
                     result -> {
                         try {
