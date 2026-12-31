@@ -13,6 +13,10 @@ tasks.register('minifyWebAssets', Exec) {
     description = 'Copy web assets and minify app.js / styles.css into generated assets'
     workingDir rootProject.projectDir
     commandLine 'node', 'tools/minify-web.mjs'
+    // Source changes must invalidate the copied/minified output — without
+    // declared inputs Gradle treated this as UP-TO-DATE and packaged a
+    // stale bundle after app.js/index.html edits.
+    inputs.dir('src/main/assets')
     outputs.dir(minifiedWebAssets)
 }
 
@@ -32,8 +36,8 @@ android {
         applicationId "com.reel.mobile"
         minSdk 24
         targetSdk 34
-        versionCode 20093
-        versionName "4.48.3"
+        versionCode 20094
+        versionName "4.48.4"
         // NOTE: no abiFilters here. abiFilters is a Set, so any list in
         // defaultConfig would ADD to each flavour's list and make every APK carry
         // both interpreters. Each flavour defines its own single ABI below.

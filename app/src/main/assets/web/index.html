@@ -37,22 +37,15 @@
       })();
     </script>
     <script>
-      // Tell the native launch splash the web shell is interactive. Kept
-      // independent of app.js so a script error can never trap the user on
-      // the splash; the native side also has its own 12s safety timeout.
+      // Safety fallback ONLY. The real appReady signal is sent by app.js at
+      // the end of the boot sequence (after idle + frames), so the native
+      // splash stays up through the heavy first compile/layout instead of
+      // hiding on the early window "load" event while the page is frozen.
+      // The native side also has its own 15s timeout.
       (function () {
-        var done = false;
-        function ready() {
-          if (done) return;
-          done = true;
+        setTimeout(function () {
           try { window.ReelBridge && ReelBridge.appReady && ReelBridge.appReady(); } catch (e) {}
-        }
-        window.addEventListener('load', function () {
-          requestAnimationFrame(function () {
-            requestAnimationFrame(function () { setTimeout(ready, 350); });
-          });
-        });
-        setTimeout(ready, 6000);
+        }, 9000);
       })();
     </script>
   </head>

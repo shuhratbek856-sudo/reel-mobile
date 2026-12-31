@@ -459,6 +459,15 @@ public class MainActivity extends Activity {
         splashView.addView(splashCol, colLp);
         root.addView(splashView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Modal launch gate: while the WebView main thread is still compiling
+        // and doing first layout, taps must NOT reach it and queue up (the
+        // user saw every tap fire at once after the freeze). The splash
+        // consumes all touch events until hideSplash() fades it out.
+        splashView.setClickable(true);
+        splashView.setFocusable(true);
+        splashView.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, android.view.MotionEvent e) { return true; }
+        });
         showSplash();
 
         WebSettings s = web.getSettings();
@@ -648,7 +657,7 @@ public class MainActivity extends Activity {
         splashHandler.post(splashTips);
         // Safety net: if the page never reports ready (hung renderer / JS
         // error), do not trap the user behind the splash forever.
-        splashHandler.postDelayed(splashTimeout, 12000);
+        splashHandler.postDelayed(splashTimeout, 15000);
     }
 
     /** Idempotent branded-splash dismissal with a minimum display time so a
@@ -661,7 +670,9 @@ public class MainActivity extends Activity {
                 splashHandler.removeCallbacks(splashTimeout);
                 splashHandler.removeCallbacks(splashTips);
                 long elapsed = SystemClock.uptimeMillis() - splashShownAt;
-                long wait = Math.max(0, 420 - elapsed);
+                // Keep the gate up long enough for the heavy first composite
+                // and lazy V8 compilation to happen BEHIND it, not after it.
+                long wait = Math.max(0, 1700 - elapsed);
                 splashHandler.postDelayed(new Runnable() {
                     @Override public void run() {
                         final View v = splashView;

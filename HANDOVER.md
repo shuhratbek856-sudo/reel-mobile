@@ -589,4 +589,22 @@ NOT device-tested (no adb device). Residual freeze after update may include
 system dex2oat/WebView data migration (not app-controllable); the splash now
 covers it with a waiting screen as the user requested.
 
+### Splash timing/touch-queue fix (v4.48.4)
+User: splash vanished <1s while the WebView was still frozen; taps made during
+the freeze queued and all fired at once when the thread unblocked.
+- Splash is now a true modal gate: setClickable/Focusable + OnTouchListener
+  consumes every touch until hide (no taps reach the frozen WebView).
+- Removed the premature window `load+350ms` appReady signal from index.html
+  (replaced with a 9s safety fallback). Real signal is sent at the END of the
+  boot IIFE after requestIdleCallback + double rAF (heavy first composite /
+  lazy V8 compile happens behind the splash); boot-start 8s hard cap; native
+  min display 1700ms; native safety timeout 15s.
+- Build fix: minifyWebAssets had no declared inputs so Gradle marked it
+  UP-TO-DATE and packaged a STALE bundle after app.js/index.html edits
+  (caught by inspecting APK contents). Added inputs.dir(src/main/assets);
+  verified rebuilt APK contains the new signal.
+Verified: node --check source app.js PASS; assembleArm64Release PASS; APK
+app.js 190,059 bytes contains appReady/idle/8e3; index.html has 9s fallback
+and no early 350ms signal; aapt 4.48.4/20094. NOT device-tested.
+
 

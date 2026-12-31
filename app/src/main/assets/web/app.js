@@ -4951,6 +4951,10 @@ document.addEventListener("visibilitychange", () => {
 
 /* ---------- boot ---------- */
 (async function boot() {
+  /* Hard safety cap for the native launch gate: even if an awaited network
+     call or render throws/hangs, release the splash. hideSplash is
+     idempotent, so the real end-of-boot signal wins when it arrives first. */
+  setTimeout(() => { try { window.ReelBridge && ReelBridge.appReady && ReelBridge.appReady(); } catch (e) {} }, 8000);
   applyTheme();
   await ensureUnlocked();
   /* seed local mode from the shell synchronously; /api/init below then makes
@@ -5114,6 +5118,16 @@ document.addEventListener("visibilitychange", () => {
      dropped everything finished, so a video the user downloaded can never
      pop up again on the next launch or after an update reload. */
   if (isShare || state.batch.length) openCap({ mini: isShare, url: isShare ? m[0] : "" });
+
+  /* Real launch-ready signal: boot work is done; wait for the browser to be
+     idle and paint two frames so the heavy first composite / lazy V8
+     compilation happens BEHIND the native splash, not after it. */
+  const __sendAppReady = () => { try { window.ReelBridge && ReelBridge.appReady && ReelBridge.appReady(); } catch (e) {} };
+  if ("requestIdleCallback" in window) {
+    requestIdleCallback(() => requestAnimationFrame(() => requestAnimationFrame(__sendAppReady)), { timeout: 1500 });
+  } else {
+    setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(__sendAppReady)), 400);
+  }
 })();
 
 /* ---------- rename (v3.0) ---------- */
