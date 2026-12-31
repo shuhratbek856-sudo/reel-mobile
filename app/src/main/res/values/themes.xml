@@ -5,7 +5,7 @@
          progress on this same colour, so the first frame is already "the app".
          windowLightNavigationBar is API 27+; older versions ignore it. -->
     <style name="ReelTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@color/reel_bg</item>
+        <item name="android:windowBackground">@drawable/splash_window</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowLightStatusBar">true</item>

@@ -36,6 +36,25 @@
         }
       })();
     </script>
+    <script>
+      // Tell the native launch splash the web shell is interactive. Kept
+      // independent of app.js so a script error can never trap the user on
+      // the splash; the native side also has its own 12s safety timeout.
+      (function () {
+        var done = false;
+        function ready() {
+          if (done) return;
+          done = true;
+          try { window.ReelBridge && ReelBridge.appReady && ReelBridge.appReady(); } catch (e) {}
+        }
+        window.addEventListener('load', function () {
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () { setTimeout(ready, 350); });
+          });
+        });
+        setTimeout(ready, 6000);
+      })();
+    </script>
   </head>
   <body>
     <div class="bg-motion" aria-hidden="true">

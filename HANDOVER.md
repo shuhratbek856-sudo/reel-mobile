@@ -555,4 +555,38 @@ host allowlist PASS, fallback dash-skip PASS (test file kept outside repo:
 needs on-device tray test with mixed photo+video stories after next release.
 User session itself is fine (images downloaded prove gate passes).
 
+### Launch-freeze root fix round (v4.48.3, released by opencode)
+User: app still freezes several seconds at open, especially right after an APK
+update; asked to remove the ROOT cause, not only mask it. Findings:
+- boot() is already lazy (web sync incremental CRC32, engine/Chaquopy/ffmpeg
+  start only on wake; tmxlib unzip lives in engineBoot, not launch). No external
+  fonts/CDN in assets (no network render-blocking). Main controllable cost =
+  WebView V8 parse/compile of the unminified 262KB app.js + 107KB styles.css,
+  whose code cache is invalidated by an APK update (one-time recompile).
+Fixes:
+1. Build-time minification WITHOUT mutating readable sources:
+   tools/minify-web.mjs (esbuild, tools/package.json) copies
+   app/src/main/assets -> app/build/generated/minifiedAssets and minifies
+   app.js (261.7->185.2KB) + styles.css (107.3->81.4KB). app/build.gradle
+   replaces main assets srcDir with the generated dir and makes every
+   merge*Assets + lint task dependOn minifyWebAssets (Gradle implicit-output
+   validation required the lint dependency too). Flavor assets (tmxlib.zip)
+   still merge normally. node must be on PATH for Gradle builds (Node 24 used).
+2. Instant system window: res/drawable/splash_window.xml layer-list
+   (reel_bg + centered ic_splash_mark_dark) set as theme windowBackground,
+   so the tap->Activity gap is branded instead of blank.
+3. Native branded launch overlay (MainActivity splashView): logo + REEL wordmark
+   + indeterminate bar + rotating Uzbek tips, shown topmost immediately in
+   onCreate; hidden by new Bridge.appReady() (index.html inline load+2rAF+350ms
+   signal, independent of app.js) with 420ms min display + 200ms fade;
+   12s native safety timeout; showBootFailure/onDestroy clean it up.
+   Drawables: ic_splash_mark_dark/light (theme-aware mark).
+Verified: gradle assembleArm64Release PASS; APK contains minified
+assets/web/app.js (189,680 bytes) + styles.css (83,370), tmxlib.zip present,
+splash_window + ic_splash_mark_* in resource table, index.html appReady
+signal present, bridge names preserved in minified JS, aapt 4.48.3/20093.
+NOT device-tested (no adb device). Residual freeze after update may include
+system dex2oat/WebView data migration (not app-controllable); the splash now
+covers it with a waiting screen as the user requested.
+
 

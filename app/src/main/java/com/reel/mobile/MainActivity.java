@@ -54,8 +54,11 @@ import android.webkit.JavascriptInterface;
 import android.webkit.MimeTypeMap;
 import androidx.core.content.FileProvider;
 import androidx.core.app.NotificationCompat;
+import android.content.res.ColorStateList;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -137,6 +140,31 @@ public class MainActivity extends Activity {
     private WebView web;
     private TextView bootText;
     private FrameLayout bootPanel;
+    // Branded native launch overlay: shown BEFORE the WebView can paint and
+    // kept until the page reports appReady (or a safety timeout). It makes
+    // the post-APK-update WebView/V8 warm-up read as "loading", not a freeze.
+    private FrameLayout splashView;
+    private TextView splashStatus;
+    private final Handler splashHandler = new Handler(Looper.getMainLooper());
+    private volatile boolean splashDone = false;
+    private long splashShownAt = 0;
+    private final Runnable splashTimeout = this::hideSplash;
+    private final Runnable splashTips = new Runnable() {
+        int i = 0;
+        final String[] tips = {
+            "Tayyorlanmoqda…",
+            "Birinchi ochilishda interfeys yangilanadi",
+            "Yuklashlar ilova yopiq bo‘lsa ham davom etadi",
+            "Havolani Ulashish orqali yuboring — Reel o‘zi taniydi",
+        };
+        @Override public void run() {
+            if (splashStatus != null && !splashDone) {
+                splashStatus.setText(tips[i % tips.length]);
+                i++;
+            }
+            splashHandler.postDelayed(this, 3200);
+        }
+    };
     private String pendingShare = null;
     private String pendingRoute = null;
     private View fullscreenChild = null;
@@ -369,6 +397,70 @@ public class MainActivity extends Activity {
         root.addView(bootPanel, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        /* Branded launch overlay — the TOPMOST child, so it covers the
+           WebView during the slow first load after an APK update (V8 cache
+           rebuild + big bundle parse can freeze taps for several seconds).
+           It is a pure native view: it appears instantly and never freezes
+           with the WebView. Hidden by hideSplash() on JS appReady/timeout. */
+        splashView = new FrameLayout(this);
+        splashView.setBackgroundColor(bootBg);
+        LinearLayout splashCol = new LinearLayout(this);
+        splashCol.setOrientation(LinearLayout.VERTICAL);
+        splashCol.setGravity(Gravity.CENTER);
+        ImageView splashMark = new ImageView(this);
+        int markDp = (int) (104 * getResources().getDisplayMetrics().density);
+        LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(markDp, markDp);
+        markLp.bottomMargin = (int) (22 * getResources().getDisplayMetrics().density);
+        splashMark.setLayoutParams(markLp);
+        splashMark.setImageResource(darkAtBoot
+                ? R.drawable.ic_splash_mark_light : R.drawable.ic_splash_mark_dark);
+        splashCol.addView(splashMark);
+        TextView splashName = new TextView(this);
+        splashName.setText("REEL");
+        splashName.setTextSize(30f);
+        splashName.setLetterSpacing(0.32f);
+        splashName.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD));
+        splashName.setTextColor(darkAtBoot ? Color.parseColor("#F4F5FA") : Color.parseColor("#12141C"));
+        splashCol.addView(splashName);
+        TextView splashSub = new TextView(this);
+        splashSub.setText("MEDIA YUKLASH MARKAZI");
+        splashSub.setTextSize(10.5f);
+        splashSub.setLetterSpacing(0.28f);
+        splashSub.setTextColor(darkAtBoot ? Color.parseColor("#8B8FA3") : Color.parseColor("#8A8272"));
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = (int) (6 * getResources().getDisplayMetrics().density);
+        subLp.bottomMargin = (int) (34 * getResources().getDisplayMetrics().density);
+        splashSub.setLayoutParams(subLp);
+        splashCol.addView(splashSub);
+        ProgressBar splashBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        int barW = (int) (148 * getResources().getDisplayMetrics().density);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(barW,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        splashBar.setLayoutParams(barLp);
+        splashBar.setIndeterminate(true);
+        try {
+            splashBar.setIndeterminateTintList(ColorStateList.valueOf(Color.parseColor("#6366F1")));
+        } catch (Throwable ignored) {}
+        splashCol.addView(splashBar);
+        splashStatus = new TextView(this);
+        splashStatus.setText("Tayyorlanmoqda…");
+        splashStatus.setTextSize(13f);
+        splashStatus.setGravity(Gravity.CENTER);
+        splashStatus.setTextColor(darkAtBoot ? Color.parseColor("#B9BDCC") : Color.parseColor("#6B6355"));
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = (int) (16 * getResources().getDisplayMetrics().density);
+        splashStatus.setLayoutParams(stLp);
+        splashCol.addView(splashStatus);
+        FrameLayout.LayoutParams colLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        colLp.gravity = Gravity.CENTER;
+        splashView.addView(splashCol, colLp);
+        root.addView(splashView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        showSplash();
+
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
@@ -544,6 +636,44 @@ public class MainActivity extends Activity {
             @Override public void run() {
                 bootText.setText(msg);
                 paintBars("dark".equals(prefs().getString(KEY_THEME, "light")));
+            }
+        });
+    }
+
+    private void showSplash() {
+        splashShownAt = SystemClock.uptimeMillis();
+        splashDone = false;
+        splashHandler.removeCallbacks(splashTimeout);
+        splashHandler.removeCallbacks(splashTips);
+        splashHandler.post(splashTips);
+        // Safety net: if the page never reports ready (hung renderer / JS
+        // error), do not trap the user behind the splash forever.
+        splashHandler.postDelayed(splashTimeout, 12000);
+    }
+
+    /** Idempotent branded-splash dismissal with a minimum display time so a
+     *  fast load does not flash the overlay, and a short fade for polish. */
+    private void hideSplash() {
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (splashDone || splashView == null) return;
+                splashDone = true;
+                splashHandler.removeCallbacks(splashTimeout);
+                splashHandler.removeCallbacks(splashTips);
+                long elapsed = SystemClock.uptimeMillis() - splashShownAt;
+                long wait = Math.max(0, 420 - elapsed);
+                splashHandler.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        final View v = splashView;
+                        if (v == null) return;
+                        v.animate().alpha(0f).setDuration(200).withEndAction(new Runnable() {
+                            @Override public void run() {
+                                v.setVisibility(View.GONE);
+                                v.setAlpha(1f);
+                            }
+                        }).start();
+                    }
+                }, wait);
             }
         });
     }
@@ -831,6 +961,7 @@ public class MainActivity extends Activity {
     }
 
     private void showBootFailure() {
+        hideSplash();
         runOnUiThread(new Runnable() {
             @Override public void run() {
                 bootPanel.setVisibility(View.VISIBLE);
@@ -1412,6 +1543,7 @@ public class MainActivity extends Activity {
         /* The server thread dies with the process; nothing to unbind. Detach the
            bridge and any fullscreen video so the WebView (and its inner Bridge
            holding this Activity) cannot outlive the activity. */
+        try { splashHandler.removeCallbacksAndMessages(null); } catch (Throwable ignored) {}
         try { if (mediaSession != null) mediaSession.release(); } catch (Throwable ignored) {}
         mediaSession = null;
         if (web != null) {
@@ -2271,6 +2403,14 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void markRendered() {
             if (tRendered == 0) tRendered = SystemClock.uptimeMillis();
+        }
+
+        /** The web shell calls this once its load event + first frames are
+         *  done and all top-level listeners are attached — the point at which
+         *  the UI is genuinely interactive. Hides the native launch splash. */
+        @JavascriptInterface
+        public void appReady() {
+            hideSplash();
         }
 
         /** The front-end calls this the first time an engine-backed action is

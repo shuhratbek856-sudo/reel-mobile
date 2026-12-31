@@ -1,0 +1,10 @@
+{
+  "name": "reel-mobile-build-tools",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Build-time web asset minification for the Android shell (source assets stay readable in src/main/assets).",
+  "dependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

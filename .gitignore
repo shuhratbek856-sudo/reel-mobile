@@ -6,3 +6,4 @@ app/src/*/assets/tmxlib.zip
 release/*.apk
 __pycache__/
 *.pyc
+tools/node_modules/

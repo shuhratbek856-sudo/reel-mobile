@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shown by the system window immediately on tap, before the Activity
+     exists — removes the blank/white gap on cold start and after updates.
+     The in-Activity branded splash (MainActivity) continues seamlessly. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/reel_bg" />
+    <item
+        android:width="118dp"
+        android:height="118dp"
+        android:gravity="center"
+        android:drawable="@drawable/ic_splash_mark_dark" />
+</layer-list>

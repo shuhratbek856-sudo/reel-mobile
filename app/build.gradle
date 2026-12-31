@@ -3,16 +3,37 @@ plugins {
     id 'com.chaquo.python'
 }
 
+// Release/debug packaging uses a MINIFIED copy of the web bundle generated
+// from the readable sources in src/main/assets (see tools/minify-web.mjs).
+// This cuts ~30% of JS/CSS parse+compile cost on the phone's WebView — the
+// main controllable part of the post-update launch freeze.
+def minifiedWebAssets = layout.buildDirectory.dir("generated/minifiedAssets")
+tasks.register('minifyWebAssets', Exec) {
+    group = 'build'
+    description = 'Copy web assets and minify app.js / styles.css into generated assets'
+    workingDir rootProject.projectDir
+    commandLine 'node', 'tools/minify-web.mjs'
+    outputs.dir(minifiedWebAssets)
+}
+
 android {
     namespace 'com.reel.mobile'
     compileSdk 34
+
+    sourceSets {
+        main {
+            // Package the generated (minified) copy instead of the raw
+            // src/main/assets; the minify task copies every asset first.
+            assets.srcDirs = [minifiedWebAssets.get().asFile]
+        }
+    }
 
     defaultConfig {
         applicationId "com.reel.mobile"
         minSdk 24
         targetSdk 34
-        versionCode 20092
-        versionName "4.48.2"
+        versionCode 20093
+        versionName "4.48.3"
         // NOTE: no abiFilters here. abiFilters is a Set, so any list in
         // defaultConfig would ADD to each flavour's list and make every APK carry
         // both interpreters. Each flavour defines its own single ABI below.
@@ -99,4 +120,14 @@ chaquopy {
 dependencies {
     // FileProvider for cross-app sharing of on-device downloads (content:// URIs).
     implementation 'androidx.core:core:1.12.0'
+}
+
+// Every task that consumes the assets source set must wait for the
+// minified bundle: asset merges (packaging) and the lint-vital model tasks
+// (they snapshot the same generated assets directory).
+tasks.matching {
+    (it.name.startsWith('merge') && it.name.endsWith('Assets')) ||
+    it.name.toLowerCase().contains('lint')
+}.configureEach {
+    dependsOn 'minifyWebAssets'
 }
